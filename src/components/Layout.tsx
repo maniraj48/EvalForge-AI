@@ -59,20 +59,13 @@ const GROUPS = ['Evaluate', 'Benchmark', 'Configure'];
 
 function BrandLogo() {
   return (
-    <div
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
-      style={{
-        backgroundColor: 'var(--ef-accent)',
-        borderColor: 'var(--ef-accent-hover)',
-        boxShadow: '0 1px 4px rgba(37, 99, 235, 0.38)',
-      }}
-    >
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M2.5 5L8 2L13.5 5L8 8L2.5 5Z" fill="#ffffff" />
-        <path d="M2.5 8.5L8 11.5L13.5 8.5" stroke="rgba(255,255,255,0.9)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M2.5 11.5L8 14.5L13.5 11.5" stroke="rgba(255,255,255,0.65)" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </div>
+    <img
+      src="/logo.png"
+      alt=""
+      aria-hidden="true"
+      className="h-7 w-7 shrink-0 rounded-lg"
+      style={{ boxShadow: '0 1px 4px rgba(37, 99, 235, 0.38)' }}
+    />
   );
 }
 
