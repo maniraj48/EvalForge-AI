@@ -1,0 +1,163 @@
+AI Concepts — 50 Questions & Answers Test Document
+Topic: Artificial Intelligence, Machine Learning, Deep Learning, Transformers, LLMs, RAG, Evaluation & Safety
+================================================================================
+
+SECTION 1: AI & MACHINE LEARNING FOUNDATIONS (Q1–Q10)
+
+Q1. What is Artificial Intelligence (AI)?
+A1. Artificial Intelligence is the field of computer science focused on building systems that perform tasks typically requiring human intelligence, such as reasoning, perception, language understanding, planning, and decision-making.
+
+Q2. How does Machine Learning (ML) differ from traditional rule-based programming?
+A2. In traditional programming, engineers explicitly write rules that map inputs to outputs. In machine learning, algorithms infer patterns and decision rules directly from data and improve their predictions as they see more examples.
+
+Q3. What is supervised learning?
+A3. Supervised learning trains a model on labeled input-output pairs so it can learn a mapping function and accurately predict labels for unseen inputs. Common tasks include classification and regression.
+
+Q4. What is unsupervised learning?
+A4. Unsupervised learning identifies hidden structure, groupings, or representations in unlabeled data without predefined target outputs. Common examples include clustering, dimensionality reduction, and anomaly detection.
+
+Q5. What is reinforcement learning (RL)?
+A5. Reinforcement learning trains an agent to make sequences of decisions by interacting with an environment and maximizing cumulative reward signals through trial, error, and policy updates.
+
+Q6. What is the difference between classification and regression?
+A6. Classification predicts discrete categories or class labels (such as spam vs. not spam), whereas regression predicts continuous numerical values (such as housing prices or temperature).
+
+Q7. What is overfitting?
+A7. Overfitting occurs when a model memorizes noise and overly specific patterns in the training data, achieving high training accuracy but generalizing poorly to new, unseen data.
+
+Q8. What is underfitting?
+A8. Underfitting occurs when a model is too simple or insufficiently trained to capture the underlying structure in the data, resulting in high error on both training and validation sets.
+
+Q9. What is the bias-variance trade-off?
+A9. Bias measures error from overly simplistic assumptions, while variance measures sensitivity to fluctuations in the training set. Good generalization balances both so the model neither underfits nor overfits.
+
+Q10. What is cross-validation and why is it used?
+A10. Cross-validation splits data into multiple folds, training on a subset and validating on the remaining fold iteratively. It provides a more reliable estimate of generalization performance than a single train-test split.
+
+SECTION 2: NEURAL NETWORKS & DEEP LEARNING (Q11–Q20)
+
+Q11. What is an artificial neural network?
+A11. An artificial neural network is a layered computational model inspired loosely by biological neurons. Each node computes a weighted sum of its inputs, adds a bias term, and applies a nonlinear activation function.
+
+Q12. Why are activation functions like ReLU, GELU, and Sigmoid necessary?
+A12. Without nonlinear activation functions, stacking multiple linear layers would collapse mathematically into a single linear transformation. Nonlinearities allow networks to learn complex, curved decision boundaries.
+
+Q13. What is backpropagation?
+A13. Backpropagation applies the chain rule of calculus backward through a neural network to compute the gradient of the loss function with respect to every weight, enabling gradient-based optimization.
+
+Q14. What is gradient descent?
+A14. Gradient descent is an optimization algorithm that iteratively adjusts model parameters in the opposite direction of the loss gradient, scaled by a learning rate, to minimize prediction error.
+
+Q15. What is the role of the learning rate?
+A15. The learning rate controls the step size of each parameter update. A rate that is too high can cause divergence or oscillation, while a rate that is too low makes training painfully slow or stuck in poor minima.
+
+Q16. What is dropout regularization?
+A16. Dropout randomly deactivates a fraction of neurons during each training step, preventing co-adaptation and forcing the network to learn redundant, more robust representations that reduce overfitting.
+
+Q17. What is the vanishing gradient problem?
+A17. During backpropagation through deep networks, gradients multiplied across many layers can shrink exponentially toward zero, stopping early layers from learning effectively. Residual connections, normalization, and ReLU-family activations help mitigate it.
+
+Q18. What is batch normalization vs. layer normalization?
+A18. Batch normalization normalizes activations across the mini-batch for each feature, which works well in CNNs. Layer normalization normalizes across features within each individual sample, making it independent of batch size and standard in transformers.
+
+Q19. What is a Convolutional Neural Network (CNN) best suited for?
+A19. CNNs apply learnable spatial filters (kernels) across local regions of input data, making them especially effective for grid-structured inputs such as images, video frames, and spectrograms.
+
+Q20. What is transfer learning?
+A20. Transfer learning reuses a model pre-trained on a large general dataset and adapts it to a smaller target task through feature extraction or fine-tuning, dramatically reducing data and compute requirements.
+
+SECTION 3: TRANSFORMERS & LARGE LANGUAGE MODELS (Q21–Q30)
+
+Q21. What is the self-attention mechanism in a transformer?
+A21. Self-attention lets each token weigh its relevance to every other token in a sequence using Query, Key, and Value projections, capturing long-range dependencies in parallel without sequential recurrence.
+
+Q22. Why do transformers require positional encodings?
+A22. Because self-attention processes all tokens simultaneously and is permutation-invariant, positional encodings inject token order information so the model can distinguish word positions and sequence structure.
+
+Q23. What is tokenization in an LLM?
+A23. Tokenization splits raw text into discrete units called tokens—typically subwords using algorithms like Byte-Pair Encoding (BPE) or WordPiece—and maps each token to an integer ID for model processing.
+
+Q24. What is a context window?
+A24. The context window is the maximum number of tokens (input prompt plus generated output) an LLM can attend to in a single forward pass. Information outside this window cannot be directly processed.
+
+Q25. What does the temperature parameter control during text generation?
+A25. Temperature rescales output logits before softmax sampling. Lower temperatures sharpen the distribution toward deterministic, high-probability tokens; higher temperatures flatten it for more diverse, creative outputs.
+
+Q26. What is top-p (nucleus) sampling?
+A26. Top-p sampling dynamically restricts token selection to the smallest subset of most likely tokens whose cumulative probability exceeds threshold p, balancing coherence and output diversity.
+
+Q27. What is the difference between pre-training and post-training (alignment)?
+A27. Pre-training teaches general language, facts, and patterns via next-token prediction over massive corpora. Post-training (such as supervised fine-tuning and RLHF/DPO) shapes the model to follow instructions safely and helpfully.
+
+Q28. What is RLHF (Reinforcement Learning from Human Feedback)?
+A28. RLHF trains a reward model on human preference comparisons of model outputs, then optimizes the language model policy using reinforcement learning so generated responses align better with human judgment.
+
+Q29. What is Direct Preference Optimization (DPO)?
+A29. DPO aligns a language model directly on preferred vs. rejected response pairs using a closed-form classification objective, eliminating the need to train a separate reward model and run complex PPO loops.
+
+Q30. What is a Mixture-of-Experts (MoE) architecture?
+A30. MoE replaces dense feed-forward layers with multiple specialized subnetworks ("experts") and a learned router that activates only a small subset per token, scaling total parameter capacity while keeping per-token compute low.
+
+SECTION 4: PROMPTING, EMBEDDINGS & RAG (Q31–Q40)
+
+Q31. What are vector embeddings?
+A31. Vector embeddings are dense numerical arrays that map text, images, or other inputs into a continuous semantic space where items with similar meaning lie close together in vector distance.
+
+Q32. What is cosine similarity used for in AI systems?
+A32. Cosine similarity measures the angle between two vectors regardless of magnitude, yielding values from -1 to 1. It is commonly used to rank semantic similarity between query embeddings and stored document chunks.
+
+Q33. What is Retrieval-Augmented Generation (RAG)?
+A33. RAG combines information retrieval with text generation: relevant passages are fetched from an external knowledge base at query time and supplied as context so the model can ground its answers in up-to-date, verifiable sources.
+
+Q34. What is chunking in a RAG pipeline?
+A34. Chunking splits long source documents into smaller, overlapping passages sized appropriately for embedding models and context windows so retrieval can surface focused evidence without losing boundary context.
+
+Q35. What are the main trade-offs between RAG and fine-tuning?
+A35. RAG excels at injecting fresh, dynamic, or proprietary facts with citations and lower update cost. Fine-tuning excels at teaching consistent formatting, domain tone, specialized reasoning patterns, or compressed behavior without extra retrieval latency.
+
+Q36. What is hybrid search in retrieval systems?
+A36. Hybrid search combines lexical keyword matching (such as BM25) with dense semantic vector search, fusing rankings to capture both exact identifiers/acronyms and conceptual similarity.
+
+Q37. What is a reranker model?
+A37. A reranker (typically a cross-encoder) jointly scores each retrieved query-document pair after fast initial retrieval, improving precision by reordering the most relevant passages into the top slots fed to the LLM.
+
+Q38. What is zero-shot vs. few-shot prompting?
+A38. Zero-shot prompting asks a model to perform a task with instructions alone. Few-shot prompting includes a small number of input-output demonstrations inside the prompt to guide format and reasoning.
+
+Q39. What is Chain-of-Thought (CoT) prompting?
+A39. Chain-of-Thought prompting encourages a model to break complex problems into intermediate reasoning steps before giving the final answer, improving accuracy on multi-step logic, math, and planning tasks.
+
+Q40. What is function calling (tool use) in modern LLMs?
+A40. Function calling lets a model output structured arguments conforming to a declared schema so an application can safely execute external tools, databases, or APIs and feed verified results back into the conversation.
+
+SECTION 5: EVALUATION, SAFETY & PRODUCTION ENGINEERING (Q41–Q50)
+
+Q41. What is a hallucination in an LLM?
+A41. A hallucination occurs when a model generates fluent, plausible-sounding statements that are factually false, fabricated, or unsupported by the provided source context.
+
+Q42. What is faithfulness in RAG evaluation?
+A42. Faithfulness measures whether every factual claim in a generated answer is directly supported by the retrieved context passages, rather than extrapolated or contradicted from memory.
+
+Q43. What is answer relevance in evaluation?
+A43. Answer relevance measures how directly and completely a generated response addresses the user's actual question without drifting off-topic or omitting key parts of the prompt.
+
+Q44. What is LLM-as-a-Judge evaluation?
+A44. LLM-as-a-Judge uses a capable model with an explicit scoring rubric (and optionally reference evidence) to grade candidate model outputs systematically, though it should be validated against human labels to monitor judge bias.
+
+Q45. What is prompt injection?
+A45. Prompt injection is a security attack where untrusted input or retrieved content embeds malicious instructions attempting to override the system prompt, leak secrets, or trigger unintended tool actions.
+
+Q46. What is data drift vs. concept drift in production ML?
+A46. Data drift happens when the statistical distribution of input data changes over time. Concept drift happens when the underlying relationship between inputs and true target outputs shifts, degrading model accuracy.
+
+Q47. What is quantization in model deployment?
+A47. Quantization converts model weights and/or activations from higher precision (such as FP16 or FP32) to lower precision (such as INT8 or INT4), reducing memory footprint and accelerating inference with minimal quality loss.
+
+Q48. What is KV caching in transformer inference?
+A48. KV caching stores previously computed Key and Value attention tensors for past tokens so autoregressive decoding only computes projections for the newly generated token, dramatically reducing latency per step.
+
+Q49. What is model latency (TTFT vs. total latency)?
+A49. Time to First Token (TTFT) measures how fast a user sees the beginning of a streamed response, while total latency measures the full elapsed time from request submission until the final token completes.
+
+Q50. Why is human-in-the-loop (HITL) evaluation still important?
+A50. Automated metrics and LLM judges accelerate benchmarking at scale, but human reviewers catch subtle domain errors, tone issues, judge blind spots, and real-world utility gaps that automated scoring can miss.

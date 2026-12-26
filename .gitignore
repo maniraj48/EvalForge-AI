@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local IDE & AI workspace metadata
+.aistudio/
+.antigravity/
+.vscode/
+
+# Local runtime data & databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log

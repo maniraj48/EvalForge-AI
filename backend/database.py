@@ -1,0 +1,93 @@
+"""SQLAlchemy database engine, session factory, and initialization helpers."""
+
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+
+def get_database_url() -> str:
+    """Resolve DATABASE_URL from environment, defaulting to local SQLite."""
+    raw = os.environ.get("DATABASE_URL", "").strip()
+    if raw:
+        # Normalize postgres:// to postgresql+psycopg:// for SQLAlchemy 2.0
+        if raw.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw[len("postgres://") :]
+        if raw.startswith("postgresql://") and "+psycopg" not in raw:
+            return "postgresql+psycopg://" + raw[len("postgresql://") :]
+        return raw
+    data_dir = (Path.cwd() / "data").resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{(data_dir / 'evalforge.db').as_posix()}"
+
+
+def _make_engine(url: str) -> Any:
+    if url.startswith("sqlite"):
+        # Ensure parent directory exists for file-backed SQLite URLs
+        if url.startswith("sqlite:///") and not url.endswith(":memory:"):
+            db_path = Path(url[len("sqlite:///") :])
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        eng = create_engine(
+            url,
+            connect_args={"check_same_thread": False},
+            pool_pre_ping=True,
+        )
+
+        @event.listens_for(eng, "connect")
+        def _set_sqlite_pragmas(dbapi_conn: Any, _connection_record: Any) -> None:
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+        return eng
+
+    return create_engine(url, pool_pre_ping=True)
+
+
+DATABASE_URL = get_database_url()
+engine = _make_engine(DATABASE_URL)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    """Base class for all EvalForge SQLAlchemy ORM models."""
+
+
+@contextmanager
+def db_session() -> Iterator[Session]:
+    """Provide a transactional SQLAlchemy session scope."""
+    session = SessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def init_db() -> None:
+    """Create database tables if they do not exist (safe idempotent startup)."""
+    from . import models  # noqa: F401
+
+    Base.metadata.create_all(bind=engine)
+
+
+def get_database_backend() -> str:
+    return "sqlite" if DATABASE_URL.startswith("sqlite") else "postgresql"
+
+
+def check_db_health() -> bool:
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
