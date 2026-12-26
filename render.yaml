@@ -7,6 +7,9 @@ services:
     name: evalforge-ai
     runtime: docker
     plan: free
+    # Singapore: same region as the Neon database and close to India.
+    # Oregon (Render default) made every DB query cross the Pacific.
+    region: singapore
     healthCheckPath: /api/health
     envVars:
       # Neon (or other PostgreSQL) connection string, pasted in the
