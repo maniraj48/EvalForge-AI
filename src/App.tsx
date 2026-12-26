@@ -41,6 +41,33 @@ const HowItWorksPage = lazy(() =>
 );
 const AboutPage = lazy(() => import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })));
 
+// After first paint, quietly prefetch the other route chunks while the
+// browser is idle so page-to-page navigation feels instant. Assets are
+// served with immutable cache headers, so this is a one-time cost.
+if (typeof window !== 'undefined') {
+  const prefetchRoutes = () => {
+    void import('./pages/LiveComparisonPage');
+    void import('./pages/BatchSuitePage');
+    void import('./pages/DocumentEvaluationPage');
+    void import('./pages/LeaderboardPage');
+    void import('./pages/ExperimentsPage');
+    void import('./pages/HistoryPage');
+    void import('./pages/ReportsPage');
+    void import('./pages/ProvidersPage');
+    void import('./pages/SettingsPage');
+    void import('./pages/HowItWorksPage');
+    void import('./pages/AboutPage');
+  };
+  const idleWindow = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (idleWindow.requestIdleCallback) {
+    idleWindow.requestIdleCallback(prefetchRoutes, { timeout: 4000 });
+  } else {
+    window.setTimeout(prefetchRoutes, 2500);
+  }
+}
+
 function PageFallback() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading page">

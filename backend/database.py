@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -47,7 +48,18 @@ def _make_engine(url: str) -> Any:
 
         return eng
 
-    return create_engine(url, pool_pre_ping=True)
+    # Warm pool: Neon round-trips are the main API latency on free tiers,
+    # so keep connections open instead of reconnecting per request.
+    # pool_pre_ping stays on to drop connections Neon closed while idle.
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_recycle=300,
+        pool_timeout=30,
+        connect_args={"connect_timeout": 10},
+    )
 
 
 DATABASE_URL = get_database_url()
@@ -99,12 +111,23 @@ def init_db() -> None:
         Base.metadata.create_all(bind=engine)
 
 
+_missing_tables_cache: tuple[float, list[str]] | None = None
+
+
 def missing_tables() -> list[str]:
+    # Schema inspection is several Neon round-trips; health checks hit
+    # this constantly, so cache the result briefly.
+    global _missing_tables_cache
+    now = time.monotonic()
+    if _missing_tables_cache and now - _missing_tables_cache[0] < 60:
+        return list(_missing_tables_cache[1])
     try:
         existing = set(inspect(engine).get_table_names())
+        result = sorted(REQUIRED_TABLES - existing)
     except Exception:
-        return sorted(REQUIRED_TABLES)
-    return sorted(REQUIRED_TABLES - existing)
+        result = sorted(REQUIRED_TABLES)
+    _missing_tables_cache = (now, result)
+    return list(result)
 
 
 def get_database_backend() -> str:

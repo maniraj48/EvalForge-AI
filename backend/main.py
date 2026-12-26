@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -238,6 +239,7 @@ def _parse_allowed_origins() -> list[str]:
 _ALLOWED_ORIGINS = _parse_allowed_origins()
 
 app = FastAPI(title="EvalForge AI API", version="1.0.0", lifespan=_lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_ORIGINS,
@@ -363,7 +365,16 @@ def _apply_security_headers(response: Response) -> Response:
 async def security_and_session_middleware(request: Request, call_next: Any) -> Response:
     path = request.url.path
     if not path.startswith("/api") or path == "/api/health":
-        return _apply_security_headers(await call_next(request))
+        response = _apply_security_headers(await call_next(request))
+        # Hashed build assets never change; cache them hard so page
+        # navigation does not re-download JS chunks from the free tier.
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path in ("/logo.png", "/favicon-32.png", "/apple-touch-icon.png"):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        elif not path.startswith("/api"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     client_ip = _client_ip(request)
     retry = _api_limiter.check(client_ip)

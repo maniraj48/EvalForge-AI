@@ -5,6 +5,12 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
+    // Do not preload heavy vendor chunks on first load; lazy routes pull
+    // them only when a page actually needs charts/markdown/pdf.
+    modulePreload: {
+      resolveDependencies: (_url, deps) =>
+        deps.filter((dep) => !/vendor-(charts|markdown|pdf)/.test(dep)),
+    },
     rollupOptions: {
       output: {
         // Split heavy vendor libraries into cacheable chunks; route pages
