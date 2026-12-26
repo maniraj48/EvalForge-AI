@@ -404,6 +404,15 @@ def get_settings() -> dict[str, Any]:
         return _normalize_settings(ws.settings_json)
 
 
+def get_provider_prefs() -> dict[str, Any]:
+    """Provider prefs only; avoids load_store() on hot provider/overview paths."""
+    key = _resolve_session_key()
+    with db_session() as db:
+        ws = _ensure_workspace(db, key)
+        prefs = ws.provider_prefs_json
+        return dict(prefs) if isinstance(prefs, dict) else create_default_provider_prefs()
+
+
 def get_runs() -> list[dict[str, Any]]:
     """All runs for the session (leaderboard/overview aggregation only)."""
     key = _resolve_session_key()

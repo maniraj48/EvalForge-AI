@@ -14,7 +14,7 @@ import httpx
 
 from .env import get_provider_credential
 from .pricing import DEFAULT_MODELS, estimate_token_count, find_model_pricing
-from .store import load_store
+from .store import get_provider_prefs
 
 PROVIDER_META: dict[str, dict[str, Any]] = {
     "gemini": {
@@ -326,8 +326,7 @@ async def list_models_for_provider(provider_id: str, discover: bool = False) -> 
 
 
 async def list_provider_statuses(discover: bool = False) -> list[dict[str, Any]]:
-    store = load_store()
-    prefs = store.get("providerPrefs", {})
+    prefs = get_provider_prefs()
     statuses: list[dict[str, Any]] = []
     for pid in ("gemini", "openai", "anthropic", "groq"):
         meta = PROVIDER_META[pid]
