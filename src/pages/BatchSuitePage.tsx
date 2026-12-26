@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookTemplate, Download, Layers, Loader2, Play, Upload } from 'lucide-react';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { ModelSelector } from '../components/ModelSelector';
 import { api } from '../services/api';
 import { exportAllRunsCsv } from '../utils/exportReport';
@@ -335,6 +336,7 @@ export function BatchSuitePage() {
 
       {result && (
         <section className="space-y-5">
+          <HeuristicScoreNote />
           {/* Aggregate summary */}
           <div className="ef-card overflow-hidden rounded-2xl">
             <div className="flex items-center gap-2 border-b px-5 py-3.5" style={{ borderColor: 'var(--ef-line)' }}>

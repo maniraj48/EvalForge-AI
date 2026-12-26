@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookTemplate, Download, FileText, Loader2, Trash2, Upload } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { ModelSelector } from '../components/ModelSelector';
 import { ResponseCard } from '../components/ResponseCard';
 import { api, apiUrl } from '../services/api';
@@ -222,6 +223,21 @@ export function DocumentEvaluationPage() {
                           <div className="mt-1 text-[11px]" style={{ color: 'var(--ef-ink-muted)' }}>
                             Index: {doc.embeddingMode}
                           </div>
+                          {doc.truncated && (
+                            <div
+                              className="mt-1.5 rounded-md border px-2 py-1 text-[11px] leading-snug"
+                              style={{
+                                borderColor: 'var(--ef-warn)',
+                                backgroundColor: 'var(--ef-warn-soft)',
+                                color: 'var(--ef-ink)',
+                              }}
+                              role="alert"
+                            >
+                              Only the first {doc.indexedChunkCount ?? doc.chunkCount} of{' '}
+                              {doc.totalChunkCount ?? doc.chunkCount} chunks were indexed — answers
+                              may miss content later in this document.
+                            </div>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -320,6 +336,7 @@ export function DocumentEvaluationPage() {
 
           {run && (
             <div className="space-y-5">
+              <HeuristicScoreNote />
               {/* Supporting passages */}
               <section
                 className="rounded-lg border p-5 space-y-3"

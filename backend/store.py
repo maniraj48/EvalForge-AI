@@ -8,8 +8,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, defer
 
 from .database import db_session, init_db
 from .env import get_current_session_id
@@ -254,7 +254,8 @@ def _run_orm_to_dict(r: EvaluationRunRecord) -> dict[str, Any]:
     return d
 
 
-def _doc_orm_to_dict(d: DocumentRecord) -> dict[str, Any]:
+def _doc_meta_to_dict(d: DocumentRecord) -> dict[str, Any]:
+    total = d.total_chunk_count if d.total_chunk_count is not None else d.chunk_count
     return {
         "id": d.id,
         "name": d.name,
@@ -263,11 +264,17 @@ def _doc_orm_to_dict(d: DocumentRecord) -> dict[str, Any]:
         "uploadedAt": d.uploaded_at,
         "charCount": d.char_count,
         "chunkCount": d.chunk_count,
+        "indexedChunkCount": d.chunk_count,
+        "totalChunkCount": total,
+        "truncated": bool(d.truncated) if d.truncated is not None else total > d.chunk_count,
         "embeddingModel": d.embedding_model,
         "embeddingMode": d.embedding_mode,
         "preview": d.preview,
-        "chunks": d.chunks_json,
     }
+
+
+def _doc_orm_to_dict(d: DocumentRecord) -> dict[str, Any]:
+    return {**_doc_meta_to_dict(d), "chunks": d.chunks_json}
 
 
 def _pv_orm_to_dict(pv: PromptVersionRecord) -> dict[str, Any]:
@@ -383,6 +390,188 @@ def load_store() -> dict[str, Any]:
         }
 
 
+# ---------------------------------------------------------------------------
+# Targeted loaders: endpoints should fetch only what they need instead of
+# load_store() (which loads every run and every document chunk/embedding).
+# load_store() remains for the JSON backup export, which needs everything.
+# ---------------------------------------------------------------------------
+
+
+def get_settings() -> dict[str, Any]:
+    key = _resolve_session_key()
+    with db_session() as db:
+        ws = _ensure_workspace(db, key)
+        return _normalize_settings(ws.settings_json)
+
+
+def get_runs() -> list[dict[str, Any]]:
+    """All runs for the session (leaderboard/overview aggregation only)."""
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        runs = db.scalars(
+            select(EvaluationRunRecord)
+            .where(EvaluationRunRecord.session_id == key)
+            .order_by(EvaluationRunRecord.created_at.desc())
+        ).all()
+        return [_run_orm_to_dict(r) for r in runs]
+
+
+def get_run(run_id: str) -> dict[str, Any] | None:
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        rec = db.scalar(
+            select(EvaluationRunRecord).where(
+                EvaluationRunRecord.session_id == key, EvaluationRunRecord.id == run_id
+            )
+        )
+        return _run_orm_to_dict(rec) if rec is not None else None
+
+
+def list_runs_page(
+    *,
+    search: str = "",
+    type_filter: str | None = None,
+    model_filter: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """One page of history runs plus the total matching count.
+
+    Type/search filters run in SQL; the model filter needs response JSON, so
+    it is applied in Python over the (already type/search narrowed) runs.
+    Only run rows are loaded — never documents/chunks/embeddings.
+    """
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        stmt = select(EvaluationRunRecord).where(EvaluationRunRecord.session_id == key)
+        if type_filter:
+            stmt = stmt.where(EvaluationRunRecord.type == type_filter)
+        if search:
+            like = f"%{search}%"
+            stmt = stmt.where(
+                func.lower(EvaluationRunRecord.prompt).like(like)
+                | func.lower(EvaluationRunRecord.task_category).like(like)
+            )
+        stmt = stmt.order_by(EvaluationRunRecord.created_at.desc())
+        if model_filter is None:
+            total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+            if limit is not None:
+                stmt = stmt.limit(limit).offset(offset)
+            elif offset:
+                stmt = stmt.offset(offset)
+            return [_run_orm_to_dict(r) for r in db.scalars(stmt).all()], int(total)
+        matched = [
+            r
+            for r in (_run_orm_to_dict(rec) for rec in db.scalars(stmt).all())
+            if any(
+                f"{resp.get('providerId')}:{resp.get('modelId')}" == model_filter
+                or resp.get("modelId") == model_filter
+                for resp in r.get("responses", [])
+            )
+        ]
+        total = len(matched)
+        page = matched[offset : offset + limit] if limit is not None else matched[offset:]
+        return page, total
+
+
+def get_document_metas() -> list[dict[str, Any]]:
+    """Document metadata without loading chunk text/embeddings."""
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        docs = db.scalars(
+            select(DocumentRecord)
+            .options(defer(DocumentRecord.chunks_json))
+            .where(DocumentRecord.session_id == key)
+            .order_by(DocumentRecord.uploaded_at.desc())
+        ).all()
+        return [_doc_meta_to_dict(d) for d in docs]
+
+
+def get_document(doc_id: str) -> dict[str, Any] | None:
+    """One full document (with chunks) for document evaluation."""
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        rec = db.scalar(
+            select(DocumentRecord).where(
+                DocumentRecord.session_id == key, DocumentRecord.id == doc_id
+            )
+        )
+        return _doc_orm_to_dict(rec) if rec is not None else None
+
+
+def count_documents() -> int:
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        return int(
+            db.scalar(
+                select(func.count())
+                .select_from(DocumentRecord)
+                .where(DocumentRecord.session_id == key)
+            )
+            or 0
+        )
+
+
+def get_prompt_versions() -> list[dict[str, Any]]:
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        pvs = db.scalars(
+            select(PromptVersionRecord)
+            .where(PromptVersionRecord.session_id == key)
+            .order_by(PromptVersionRecord.created_at.desc())
+        ).all()
+        return [_pv_orm_to_dict(pv) for pv in pvs]
+
+
+def count_prompt_versions() -> int:
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        return int(
+            db.scalar(
+                select(func.count())
+                .select_from(PromptVersionRecord)
+                .where(PromptVersionRecord.session_id == key)
+            )
+            or 0
+        )
+
+
+def get_experiments() -> list[dict[str, Any]]:
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        exps = db.scalars(
+            select(ExperimentRecord)
+            .where(ExperimentRecord.session_id == key)
+            .order_by(ExperimentRecord.created_at.desc())
+        ).all()
+        return [_exp_orm_to_dict(e) for e in exps]
+
+
+def get_experiment_run_map(run_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Only the runs linked from experiments, not the whole history."""
+    if not run_ids:
+        return {}
+    key = _resolve_session_key()
+    with db_session() as db:
+        _ensure_workspace(db, key)
+        runs = db.scalars(
+            select(EvaluationRunRecord).where(
+                EvaluationRunRecord.session_id == key,
+                EvaluationRunRecord.id.in_(run_ids),
+            )
+        ).all()
+        return {r.id: _run_orm_to_dict(r) for r in runs}
+
+
 def save_store() -> None:
     """No-op retained for backwards compatibility; mutations commit per operation."""
     return None
@@ -482,6 +671,8 @@ def add_document(doc: dict[str, Any]) -> dict[str, Any]:
             uploaded_at=doc["uploadedAt"],
             char_count=doc["charCount"],
             chunk_count=doc["chunkCount"],
+            total_chunk_count=doc.get("totalChunkCount", doc["chunkCount"]),
+            truncated=bool(doc.get("truncated", False)),
             embedding_model=doc.get("embeddingModel"),
             embedding_mode=doc.get("embeddingMode", "lexical-fallback"),
             preview=doc.get("preview", ""),

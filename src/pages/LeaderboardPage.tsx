@@ -12,6 +12,7 @@ import {
   ZAxis,
 } from 'recharts';
 import { EmptyState } from '../components/EmptyState';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { api } from '../services/api';
 import type { LeaderboardEntry } from '../types';
 
@@ -160,9 +161,11 @@ export function LeaderboardPage() {
           Model leaderboard
         </h2>
         <p className="mt-1.5 max-w-[60ch] text-sm" style={{ color: 'var(--ef-ink-muted)' }}>
-          Aggregated performance computed strictly from your recorded evaluations. Filter by evaluation type for comparable rankings.
+          Aggregated heuristic scores computed strictly from your recorded evaluations — not an AI-judge quality ranking. Filter by evaluation type for comparable rankings.
         </p>
       </div>
+
+      <HeuristicScoreNote />
 
       {/* Filters */}
       <div className="ef-card flex flex-wrap items-center gap-3 rounded-2xl p-4 text-xs">
@@ -196,6 +199,7 @@ export function LeaderboardPage() {
         >
           <option value="all">All evaluation types</option>
           <option value="live">Live comparison</option>
+          <option value="batch">Batch suite</option>
           <option value="research">Web-grounded (legacy)</option>
           <option value="document">Document RAG</option>
           <option value="experiment">Prompt experiments</option>

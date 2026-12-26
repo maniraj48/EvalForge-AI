@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { api } from '../services/api';
 import { exportAllRunsCsv, exportRunCsv, exportRunPdf } from '../utils/exportReport';
 import type { EvaluationRun } from '../types';
@@ -100,6 +101,7 @@ export function ReportsPage() {
               className="rounded-lg border p-6 space-y-5 lg:col-span-2"
               style={{ backgroundColor: 'var(--ef-surface)', borderColor: 'var(--ef-line)' }}
             >
+              <HeuristicScoreNote compact />
               <div
                 className="flex flex-wrap items-start justify-between gap-4 border-b pb-4"
                 style={{ borderColor: 'var(--ef-line)' }}

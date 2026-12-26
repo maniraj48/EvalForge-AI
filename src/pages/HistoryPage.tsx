@@ -2,14 +2,20 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Download, History, RotateCcw, Trash2, X } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { ResponseCard } from '../components/ResponseCard';
 import { api } from '../services/api';
 import { exportAllRunsCsv, exportRunCsv, exportRunPdf } from '../utils/exportReport';
 import type { EvaluationRun } from '../types';
 
+const PAGE_SIZE = 25;
+
 export function HistoryPage() {
   const navigate = useNavigate();
   const [runs, setRuns] = useState<EvaluationRun[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [search, setSearch] = useState('');
   const [type, setType] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -36,13 +42,27 @@ export function HistoryPage() {
   const loadRuns = async () => {
     setLoading(true);
     try {
-      const res = await api.getHistory({ search, type });
+      const res = await api.getHistory({ search, type, limit: PAGE_SIZE, offset: 0 });
       setRuns(res.runs);
+      setTotal(res.total);
+      setHasMore(res.hasMore);
       if (selectedRun && !res.runs.some((r) => r.id === selectedRun.id)) {
         setSelectedRun(null);
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const res = await api.getHistory({ search, type, limit: PAGE_SIZE, offset: runs.length });
+      setRuns((prev) => [...prev, ...res.runs.filter((r) => !prev.some((p) => p.id === r.id))]);
+      setTotal(res.total);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -54,6 +74,7 @@ export function HistoryPage() {
   const handleDelete = async (id: string) => {
     await api.deleteRun(id);
     setRuns((prev) => prev.filter((r) => r.id !== id));
+    setTotal((prev) => Math.max(0, prev - 1));
     if (selectedRun?.id === id) setSelectedRun(null);
   };
 
@@ -71,6 +92,8 @@ export function HistoryPage() {
     try {
       await api.clearHistory();
       setRuns([]);
+      setTotal(0);
+      setHasMore(false);
       setSelectedRun(null);
       setConfirmClearOpen(false);
     } finally {
@@ -106,7 +129,7 @@ export function HistoryPage() {
               style={{ borderColor: 'var(--ef-line)', color: 'var(--ef-ink)' }}
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Export all CSV</span>
+              <span>Export loaded CSV</span>
             </button>
             <button
               type="button"
@@ -138,6 +161,7 @@ export function HistoryPage() {
         >
           <option value="all">All types</option>
           <option value="live">Live comparison</option>
+          <option value="batch">Batch suite</option>
           <option value="research">Web-grounded (legacy)</option>
           <option value="document">Document RAG</option>
           <option value="experiment">Prompt experiments</option>
@@ -230,8 +254,26 @@ export function HistoryPage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs" style={{ color: 'var(--ef-ink-muted)' }}>
+            <span>
+              Showing {runs.length} of {total} run{total === 1 ? '' : 's'}
+            </span>
+            {hasMore && (
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="rounded-md border px-3 py-1.5 font-medium disabled:opacity-50"
+                style={{ borderColor: 'var(--ef-line)', color: 'var(--ef-ink)' }}
+              >
+                {loadingMore ? 'Loading...' : 'Load more'}
+              </button>
+            )}
+          </div>
+
           {selectedRun && (
             <section className="space-y-4">
+              <HeuristicScoreNote compact />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold" style={{ color: 'var(--ef-ink)' }}>
@@ -332,8 +374,8 @@ export function HistoryPage() {
               </button>
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--ef-ink-muted)' }}>
-              This will permanently delete all <strong style={{ color: 'var(--ef-ink)' }}>{runs.length}</strong> saved evaluation{' '}
-              {runs.length === 1 ? 'run' : 'runs'} in your current session. This action cannot be undone.
+              This will permanently delete all <strong style={{ color: 'var(--ef-ink)' }}>{total}</strong> saved evaluation{' '}
+              {total === 1 ? 'run' : 'runs'} in your current session. This action cannot be undone.
             </p>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button

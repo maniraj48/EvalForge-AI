@@ -72,7 +72,7 @@ def extract_text_from_bytes(content: bytes, filename: str) -> str:
     return extracted
 
 
-def chunk_text(raw: str) -> list[dict[str, Any]]:
+def chunk_text(raw: str, max_chunks: int | None = MAX_CHUNKS) -> list[dict[str, Any]]:
     normalized = re.sub(r"\n{3,}", "\n\n", raw.replace("\r\n", "\n")).strip()
     if not normalized:
         return []
@@ -81,7 +81,7 @@ def chunk_text(raw: str) -> list[dict[str, Any]]:
     index = 0
     length = len(normalized)
 
-    while cursor < length and index < MAX_CHUNKS:
+    while cursor < length and (max_chunks is None or index < max_chunks):
         end = min(cursor + CHUNK_SIZE_CHARS, length)
         if end < length:
             para_break = normalized.rfind("\n\n", cursor, end)
@@ -133,6 +133,9 @@ async def ingest_document(filename: str, content: bytes, mime_type: str) -> dict
     if not extracted:
         raise ValueError("Could not extract readable text from the uploaded file.")
     chunks = chunk_text(extracted)
+    # Count what the full document would produce so truncation at the
+    # MAX_CHUNKS cap is reported to the user instead of silent.
+    total_chunk_count = len(chunk_text(extracted, max_chunks=None))
     if not chunks:
         raise ValueError("No meaningful text chunks were generated from this document.")
 
@@ -159,6 +162,9 @@ async def ingest_document(filename: str, content: bytes, mime_type: str) -> dict
         "uploadedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "charCount": len(extracted),
         "chunkCount": len(chunks),
+        "indexedChunkCount": len(chunks),
+        "totalChunkCount": total_chunk_count,
+        "truncated": total_chunk_count > len(chunks),
         "embeddingModel": embedding_model,
         "embeddingMode": embedding_mode,
         "preview": extracted[:320],

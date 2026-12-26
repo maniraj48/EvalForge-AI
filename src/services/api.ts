@@ -198,12 +198,26 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getHistory: (params?: { search?: string; type?: string; model?: string }) => {
+  getHistory: (params?: {
+    search?: string;
+    type?: string;
+    model?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.type) qs.set('type', params.type);
     if (params?.model) qs.set('model', params.model);
-    return request<{ runs: EvaluationRun[] }>(`/api/history?${qs.toString()}`);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    return request<{
+      runs: EvaluationRun[];
+      total: number;
+      limit: number;
+      offset: number;
+      hasMore: boolean;
+    }>(`/api/history?${qs.toString()}`);
   },
 
   deleteRun: (id: string) =>

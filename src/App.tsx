@@ -1,19 +1,60 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { WorkspaceProvider } from './contexts/WorkspaceContext';
-import { AboutPage } from './pages/AboutPage';
-import { BatchSuitePage } from './pages/BatchSuitePage';
-import { DocumentEvaluationPage } from './pages/DocumentEvaluationPage';
-import { ExperimentsPage } from './pages/ExperimentsPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { HowItWorksPage } from './pages/HowItWorksPage';
-import { LeaderboardPage } from './pages/LeaderboardPage';
-import { LiveComparisonPage } from './pages/LiveComparisonPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { ProvidersPage } from './pages/ProvidersPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+// Route pages are code-split so the first load only ships the shell plus the
+// page being visited (heavy deps like recharts/jspdf load on demand).
+const OverviewPage = lazy(() =>
+  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
+);
+const LiveComparisonPage = lazy(() =>
+  import('./pages/LiveComparisonPage').then((m) => ({ default: m.LiveComparisonPage }))
+);
+const BatchSuitePage = lazy(() =>
+  import('./pages/BatchSuitePage').then((m) => ({ default: m.BatchSuitePage }))
+);
+const DocumentEvaluationPage = lazy(() =>
+  import('./pages/DocumentEvaluationPage').then((m) => ({ default: m.DocumentEvaluationPage }))
+);
+const LeaderboardPage = lazy(() =>
+  import('./pages/LeaderboardPage').then((m) => ({ default: m.LeaderboardPage }))
+);
+const ExperimentsPage = lazy(() =>
+  import('./pages/ExperimentsPage').then((m) => ({ default: m.ExperimentsPage }))
+);
+const HistoryPage = lazy(() =>
+  import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage }))
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
+const ProvidersPage = lazy(() =>
+  import('./pages/ProvidersPage').then((m) => ({ default: m.ProvidersPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const HowItWorksPage = lazy(() =>
+  import('./pages/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage }))
+);
+const AboutPage = lazy(() => import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })));
+
+function PageFallback() {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading page">
+      <div
+        className="h-7 w-56 animate-pulse rounded-md"
+        style={{ backgroundColor: 'var(--ef-surface-muted)' }}
+      />
+      <div
+        className="h-40 animate-pulse rounded-2xl border"
+        style={{ backgroundColor: 'var(--ef-surface-muted)', borderColor: 'var(--ef-line)' }}
+      />
+    </div>
+  );
+}
 
 export default function App() {
   return (
@@ -21,21 +62,23 @@ export default function App() {
       <WorkspaceProvider>
         <BrowserRouter>
           <Layout>
-            <Routes>
-              <Route path="/" element={<OverviewPage />} />
-              <Route path="/compare" element={<LiveComparisonPage />} />
-              <Route path="/batch" element={<BatchSuitePage />} />
-              <Route path="/documents" element={<DocumentEvaluationPage />} />
-              <Route path="/leaderboard" element={<LeaderboardPage />} />
-              <Route path="/experiments" element={<ExperimentsPage />} />
-              <Route path="/history" element={<HistoryPage />} />
-              <Route path="/reports" element={<ReportsPage />} />
-              <Route path="/providers" element={<ProvidersPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="/how-it-works" element={<HowItWorksPage />} />
-              <Route path="/about" element={<AboutPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+            <Suspense fallback={<PageFallback />}>
+              <Routes>
+                <Route path="/" element={<OverviewPage />} />
+                <Route path="/compare" element={<LiveComparisonPage />} />
+                <Route path="/batch" element={<BatchSuitePage />} />
+                <Route path="/documents" element={<DocumentEvaluationPage />} />
+                <Route path="/leaderboard" element={<LeaderboardPage />} />
+                <Route path="/experiments" element={<ExperimentsPage />} />
+                <Route path="/history" element={<HistoryPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
+                <Route path="/providers" element={<ProvidersPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/how-it-works" element={<HowItWorksPage />} />
+                <Route path="/about" element={<AboutPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </Layout>
         </BrowserRouter>
       </WorkspaceProvider>

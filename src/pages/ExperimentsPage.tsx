@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { BookTemplate, FlaskConical, Loader2, Plus, Trash2 } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { ModelSelector } from '../components/ModelSelector';
 import { ResponseCard } from '../components/ResponseCard';
 import { api } from '../services/api';
@@ -381,6 +382,7 @@ export function ExperimentsPage() {
         />
       ) : activeExperiment?.run && (
         <section className="space-y-5">
+          <HeuristicScoreNote />
           <div
             className="rounded-lg border p-5"
             style={{ backgroundColor: 'var(--ef-surface)', borderColor: 'var(--ef-line)' }}

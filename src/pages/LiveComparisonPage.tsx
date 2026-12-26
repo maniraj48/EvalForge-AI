@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { BookTemplate, ChevronDown, ChevronUp, Download, Loader2, Play, SlidersHorizontal } from 'lucide-react';
 import { ModelSelector } from '../components/ModelSelector';
+import { HeuristicScoreNote } from '../components/HeuristicScoreNote';
 import { ResponseCard } from '../components/ResponseCard';
 import { api } from '../services/api';
 import { exportRunCsv, exportRunPdf } from '../utils/exportReport';
@@ -441,6 +442,7 @@ export function LiveComparisonPage() {
       {/* Side-by-side results */}
       {run && (
         <section className="space-y-4">
+          <HeuristicScoreNote />
           <div
             className="grid grid-cols-1 gap-4"
             style={{

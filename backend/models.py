@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -87,6 +87,9 @@ class DocumentRecord(Base):
     uploaded_at: Mapped[str] = mapped_column(String(64), nullable=False)
     char_count: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Chunks the full document would produce vs. the indexed cap (MAX_CHUNKS).
+    total_chunk_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
     embedding_mode: Mapped[str] = mapped_column(String(64), nullable=False, default="lexical-fallback")
     preview: Mapped[str] = mapped_column(Text, nullable=False, default="")

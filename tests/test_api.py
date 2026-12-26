@@ -167,6 +167,11 @@ def test_compare_batch_history_review_and_leaderboard(
     )
     assert batch.status_code == 200
     assert batch.json()["totalPrompts"] == 2
+    # Batch runs are stored as their own type, not "live"
+    assert all(r["type"] == "batch" for r in batch.json()["runs"])
+    batch_hist = client.get("/api/history", params={"type": "batch"})
+    assert batch_hist.json()["total"] == 2
+    assert all(r["type"] == "batch" for r in batch_hist.json()["runs"])
 
     # Overview & Leaderboard aggregation
     ov = client.get("/api/overview")
@@ -629,3 +634,87 @@ def test_forwarded_headers_ignored_unless_trusted(
     monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     allowed = client.put("/api/settings", json={"maxConcurrency": 2}, headers=headers)
     assert allowed.status_code == 200
+
+
+def test_document_truncation_is_reported(client: TestClient) -> None:
+    # ~200k chars -> far more than the 60-chunk indexing cap
+    paragraph = "EvalForge indexes document chunks for grounded evaluation. " * 20
+    content = ("\n\n".join([paragraph] * 160)).encode()
+    up = client.post(
+        "/api/documents/upload",
+        files={"file": ("long.txt", content, "text/plain")},
+    )
+    assert up.status_code == 201
+    doc = up.json()["document"]
+    assert doc["truncated"] is True
+    assert doc["indexedChunkCount"] == 60
+    assert doc["chunkCount"] == 60
+    assert doc["totalChunkCount"] > 60
+
+    # The warning data survives persistence and is listed without chunks
+    listed = client.get("/api/documents").json()["documents"]
+    assert len(listed) == 1
+    assert listed[0]["truncated"] is True
+    assert listed[0]["totalChunkCount"] == doc["totalChunkCount"]
+    assert "chunks" not in listed[0]
+
+    # A short document is not truncated
+    small = client.post(
+        "/api/documents/upload",
+        files={"file": ("small.txt", b"Short document about TLS.", "text/plain")},
+    )
+    assert small.status_code == 201
+    assert small.json()["document"]["truncated"] is False
+    assert small.json()["document"]["totalChunkCount"] == small.json()["document"]["chunkCount"]
+
+
+def test_history_pagination(client: TestClient) -> None:
+    runs = [
+        {
+            "id": str(uuid.uuid4()),
+            "type": "batch" if i % 2 else "live",
+            "prompt": f"Prompt number {i}",
+            "taskCategory": "General Q&A",
+            "createdAt": f"2026-12-25T00:{i:02d}:00Z",
+            "config": {},
+            "evidence": [],
+            "responses": [],
+        }
+        for i in range(7)
+    ]
+    imp = client.post(
+        "/api/session/import",
+        json={"schema": "evalforge-backup-v1", "mode": "replace", "runs": runs},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["imported"]["runs"] == 7
+
+    page1 = client.get("/api/history", params={"limit": 3, "offset": 0}).json()
+    assert len(page1["runs"]) == 3
+    assert page1["total"] == 7
+    assert page1["limit"] == 3
+    assert page1["offset"] == 0
+    assert page1["hasMore"] is True
+
+    page3 = client.get("/api/history", params={"limit": 3, "offset": 6}).json()
+    assert len(page3["runs"]) == 1
+    assert page3["hasMore"] is False
+
+    # Pages do not overlap and cover everything, newest first
+    seen = [r["id"] for r in page1["runs"]]
+    page2 = client.get("/api/history", params={"limit": 3, "offset": 3}).json()
+    seen += [r["id"] for r in page2["runs"]] + [r["id"] for r in page3["runs"]]
+    assert len(set(seen)) == 7
+    assert page1["runs"][0]["prompt"] == "Prompt number 6"
+
+    # Type filter composes with pagination
+    batch_page = client.get("/api/history", params={"type": "batch", "limit": 2}).json()
+    assert batch_page["total"] == 3
+    assert len(batch_page["runs"]) == 2
+    assert batch_page["hasMore"] is True
+
+    # No limit keeps the backwards-compatible all-runs behaviour
+    all_runs = client.get("/api/history").json()
+    assert len(all_runs["runs"]) == 7
+    assert all_runs["total"] == 7
+    assert all_runs["hasMore"] is False

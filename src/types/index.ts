@@ -1,5 +1,5 @@
 export type ProviderId = 'gemini' | 'openai' | 'anthropic' | 'groq';
-export type EvaluationType = 'live' | 'research' | 'document' | 'experiment';
+export type EvaluationType = 'live' | 'batch' | 'research' | 'document' | 'experiment';
 export type MetricStatus = 'scored' | 'unavailable' | 'inconclusive' | 'error';
 export type ClaimVerdict = 'supported' | 'unsupported' | 'contradictory' | 'inconclusive';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
@@ -227,6 +227,12 @@ export interface UploadedDocumentMeta {
   uploadedAt: string;
   charCount: number;
   chunkCount: number;
+  /** Chunks actually indexed (capped); equals chunkCount. */
+  indexedChunkCount?: number;
+  /** Chunks the full document would produce without the indexing cap. */
+  totalChunkCount?: number;
+  /** True when only the first part of the document was indexed. */
+  truncated?: boolean;
   embeddingModel: string | null;
   embeddingMode: 'gemini-embedding-2' | 'lexical-fallback';
   preview: string;

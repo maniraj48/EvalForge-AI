@@ -65,9 +65,20 @@ from .store import (
     delete_evaluation_run,
     delete_prompt_version,
     delete_template,
+    count_documents,
+    count_prompt_versions,
     delete_workspace,
+    get_document,
+    get_document_metas,
+    get_experiment_run_map,
+    get_experiments,
+    get_prompt_versions as load_prompt_versions,
     get_retention_seconds,
+    get_run,
+    get_runs,
+    get_settings as load_settings,
     get_templates,
+    list_runs_page,
     load_store,
     prune_stale_session_files,
     reset_default_templates,
@@ -684,12 +695,12 @@ async def test_provider(provider_id: str) -> Response:
 
 @app.get("/api/overview")
 async def get_overview(days: str | None = Query(default=None)) -> dict[str, Any]:
-    store = load_store()
     cutoff = _get_date_cutoff_ms(days)
+    all_runs = get_runs()
     filtered_runs = (
-        [r for r in store["runs"] if _iso_to_ms(r["createdAt"]) >= cutoff]
+        [r for r in all_runs if _iso_to_ms(r["createdAt"]) >= cutoff]
         if cutoff is not None
-        else store["runs"]
+        else all_runs
     )
 
     providers = await list_provider_statuses(False)
@@ -943,8 +954,7 @@ async def _execute_model_call(
 
 @app.post("/api/compare")
 async def compare_models(body: ComparePayload) -> dict[str, Any]:
-    store = load_store()
-    settings = store["settings"]
+    settings = load_settings()
     metrics = list(body.enabledMetrics) if body.enabledMetrics else [
         "relevance",
         "factualCorrectness",
@@ -995,8 +1005,7 @@ async def compare_models(body: ComparePayload) -> dict[str, Any]:
 
 @app.post("/api/batch/run")
 async def run_batch_suite(body: BatchSuitePayload) -> dict[str, Any]:
-    store = load_store()
-    settings = store["settings"]
+    settings = load_settings()
     metrics = ["relevance", "completeness", "factualCorrectness", "hallucinationRisk", "semanticSimilarity"]
     runs: list[dict[str, Any]] = []
 
@@ -1025,7 +1034,7 @@ async def run_batch_suite(body: BatchSuitePayload) -> dict[str, Any]:
         cat = body.taskCategory or "Batch suite"
         run = {
             "id": str(uuid.uuid4()),
-            "type": "live",
+            "type": "batch",
             "prompt": prompt_text,
             "taskCategory": cat,
             "createdAt": _utc_now(),
@@ -1082,9 +1091,7 @@ async def run_batch_suite(body: BatchSuitePayload) -> dict[str, Any]:
 
 @app.get("/api/documents")
 async def get_documents() -> dict[str, Any]:
-    store = load_store()
-    docs = [{k: v for k, v in d.items() if k != "chunks"} for d in store["documents"]]
-    return {"documents": docs}
+    return {"documents": get_document_metas()}
 
 
 @app.get("/api/documents/sample/ai-concepts")
@@ -1107,8 +1114,7 @@ async def get_sample_document() -> Response:
 
 @app.post("/api/documents/upload")
 async def upload_document(file: UploadFile = File(...)) -> Response:
-    store = load_store()
-    if len(store["documents"]) >= MAX_DOCUMENTS_PER_SESSION:
+    if count_documents() >= MAX_DOCUMENTS_PER_SESSION:
         return JSONResponse(
             status_code=400,
             content={"error": f"Document limit reached ({MAX_DOCUMENTS_PER_SESSION} per session). Delete an older document first."},
@@ -1134,8 +1140,7 @@ async def remove_document(doc_id: str) -> Response:
 
 @app.post("/api/documents/{doc_id}/evaluate")
 async def evaluate_document(doc_id: str, body: DocEvalPayload) -> Response:
-    store = load_store()
-    doc = next((d for d in store["documents"] if d.get("id") == doc_id), None)
+    doc = get_document(doc_id)
     if not doc:
         return JSONResponse(status_code=404, content={"error": "Document not found."})
 
@@ -1153,7 +1158,7 @@ async def evaluate_document(doc_id: str, body: DocEvalPayload) -> Response:
         ]
     )
     metrics = ["relevance", "faithfulness", "factualCorrectness", "completeness", "hallucinationRisk"]
-    settings = store["settings"]
+    settings = load_settings()
 
     responses = await _run_with_concurrency(
         body.models,
@@ -1205,7 +1210,6 @@ async def get_leaderboard(
     search: str = Query(default=""),
     days: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    store = load_store()
     provider_filter = provider if provider != "all" else None
     type_filter = type_ if type_ != "all" else None
     q = search.strip().lower()
@@ -1213,7 +1217,7 @@ async def get_leaderboard(
 
     runs = [
         r
-        for r in store["runs"]
+        for r in get_runs()
         if (not type_filter or r.get("type") == type_filter)
         and (cutoff is None or _iso_to_ms(r["createdAt"]) >= cutoff)
     ]
@@ -1291,8 +1295,10 @@ async def get_leaderboard(
         "mixedEvaluationTypes": len(types_seen) > 1,
         "totalRunsConsidered": len(runs),
         "methodologyNote": (
-            "Averages include only scored evaluations with available evidence. "
-            "Filter by a single evaluation type for strictly comparable benchmarks."
+            "Scores are deterministic heuristic (lexical) estimates, not an AI judge or a "
+            "measure of factual quality — especially without a reference answer, where the "
+            "overall score mainly reflects relevance and completeness. Averages include only "
+            "scored evaluations. Filter by a single evaluation type for strictly comparable benchmarks."
         ),
     }
 
@@ -1304,12 +1310,12 @@ async def get_leaderboard(
 
 @app.get("/api/prompt-versions")
 async def get_prompt_versions() -> dict[str, Any]:
-    return {"promptVersions": load_store()["promptVersions"]}
+    return {"promptVersions": load_prompt_versions()}
 
 
 @app.post("/api/prompt-versions")
 async def create_prompt_version(body: PromptVersionPayload) -> Response:
-    if len(load_store()["promptVersions"]) >= MAX_PROMPT_VERSIONS_PER_SESSION:
+    if count_prompt_versions() >= MAX_PROMPT_VERSIONS_PER_SESSION:
         return JSONResponse(
             status_code=400,
             content={"error": f"Prompt version limit reached ({MAX_PROMPT_VERSIONS_PER_SESSION} per session)."},
@@ -1336,20 +1342,19 @@ async def remove_prompt_version(pv_id: str) -> Response:
 
 @app.get("/api/experiments")
 async def list_experiments() -> dict[str, Any]:
-    store = load_store()
-    runs_by_id = {r["id"]: r for r in store["runs"]}
-    enriched = [{**exp, "run": runs_by_id.get(exp["runId"])} for exp in store["experiments"]]
+    experiments = get_experiments()
+    runs_by_id = get_experiment_run_map([exp["runId"] for exp in experiments])
+    enriched = [{**exp, "run": runs_by_id.get(exp["runId"])} for exp in experiments]
     return {"experiments": enriched}
 
 
 @app.post("/api/experiments/run")
 async def run_experiment(body: ExperimentRunPayload) -> Response:
-    store = load_store()
     selected_models = body.models if body.models else ([body.model] if body.model else [])
     if not selected_models:
         return JSONResponse(status_code=400, content={"error": "Select at least 1 model to run the experiment."})
 
-    pv_map = {v["id"]: v for v in store["promptVersions"]}
+    pv_map = {v["id"]: v for v in load_prompt_versions()}
     versions = [pv_map[vid] for vid in body.versionIds if vid in pv_map]
     if not versions:
         return JSONResponse(status_code=400, content={"error": "Selected prompt versions were not found."})
@@ -1363,7 +1368,7 @@ async def run_experiment(body: ExperimentRunPayload) -> Response:
     metrics = ["relevance", "factualCorrectness", "completeness", "hallucinationRisk"]
     if body.referenceAnswer:
         metrics.append("semanticSimilarity")
-    settings = store["settings"]
+    settings = load_settings()
 
     responses = await _run_with_concurrency(
         tasks,
@@ -1429,30 +1434,32 @@ async def get_history(
     search: str = Query(default=""),
     type_: str = Query(default="all", alias="type"),
     model: str = Query(default="all"),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    store = load_store()
-    q = search.strip().lower()
-    type_filter = type_ if type_ != "all" else None
-    model_filter = model if model != "all" else None
-    filtered = [
-        r
-        for r in store["runs"]
-        if (not type_filter or r.get("type") == type_filter)
-        and (not q or q in r.get("prompt", "").lower() or q in r.get("taskCategory", "").lower())
-        and (
-            not model_filter
-            or any(
-                f"{resp['providerId']}:{resp['modelId']}" == model_filter or resp["modelId"] == model_filter
-                for resp in r.get("responses", [])
-            )
-        )
-    ]
-    return {"runs": filtered}
+    """Paginated history. Without ``limit`` all matching runs are returned
+    (backwards compatible, e.g. Reports export); the History page passes
+    limit/offset and uses total/hasMore for load-more."""
+    runs, total = list_runs_page(
+        search=search.strip().lower(),
+        type_filter=type_ if type_ != "all" else None,
+        model_filter=model if model != "all" else None,
+        limit=limit,
+        offset=offset,
+    )
+    effective_limit = limit if limit is not None else total
+    return {
+        "runs": runs,
+        "total": total,
+        "limit": effective_limit,
+        "offset": offset,
+        "hasMore": offset + len(runs) < total,
+    }
 
 
 @app.get("/api/history/{run_id}")
 async def get_history_item(run_id: str) -> Response:
-    run = next((r for r in load_store()["runs"] if r.get("id") == run_id), None)
+    run = get_run(run_id)
     if not run:
         return JSONResponse(status_code=404, content={"error": "Evaluation run not found."})
     return JSONResponse({"run": run})
@@ -1508,7 +1515,7 @@ async def save_human_review(run_id: str, response_id: str, body: HumanReviewPayl
 
 @app.get("/api/settings")
 async def get_settings() -> dict[str, Any]:
-    return {"settings": load_store()["settings"]}
+    return {"settings": load_settings()}
 
 
 @app.put("/api/settings")
