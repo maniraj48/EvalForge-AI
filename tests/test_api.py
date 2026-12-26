@@ -397,7 +397,7 @@ def test_gemini_discovery_filters_deprecated_models(
         assert cost is not None and cost > 0
 
 
-def test_provider_test_filters_broken_models(
+def test_provider_test_probes_until_first_success_and_keeps_models(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import backend.providers as providers_mod
@@ -454,9 +454,178 @@ def test_provider_test_filters_broken_models(
     assert test_res.status_code == 200
     body = test_res.json()
     assert body["result"]["ok"] is True
-    assert "Verified 1/2 working models" in body["result"]["message"]
-    assert [m["id"] for m in body["provider"]["models"]] == ["llama-3.1-8b-instant"]
+    assert "Verified model llama-3.1-8b-instant" in body["result"]["message"]
+    assert body["result"]["probedCount"] == 1
+    # Discovered model list must not shrink to only probed models.
+    assert [m["id"] for m in body["provider"]["models"]] == ["llama-3.1-8b-instant", "broken-model"]
 
 
 
 
+
+
+def test_workspace_cookie_long_lived_signed_and_ttl_does_not_shrink_it(client: TestClient) -> None:
+    r = client.get("/api/session")
+    cookie = r.headers.get("set-cookie", "")
+    assert "ef_sid=" in cookie
+    assert "Max-Age=2592000" in cookie  # 30 days, not the key TTL
+    assert "HttpOnly" in cookie
+    signed_value = cookie.split("ef_sid=", 1)[1].split(";", 1)[0]
+    assert "." in signed_value  # sid.signature
+
+    ttl = client.put("/api/session/ttl", json={"ttlMinutes": 15})
+    assert ttl.status_code == 200
+    assert "Max-Age=2592000" in ttl.headers.get("set-cookie", "")
+    assert "Max-Age=900" not in ttl.headers.get("set-cookie", "")
+
+    cred = client.post("/api/providers/openai/credential", json={"apiKey": "sk-test-secret-123456", "ttlMinutes": 15})
+    assert cred.status_code == 200
+    assert "Max-Age=2592000" in cred.headers.get("set-cookie", "")
+
+    # Tampered/unsigned cookie gets a brand-new workspace.
+    client.cookies.clear()
+    fake_sid = str(uuid.uuid4())
+    tampered = client.get("/api/session", headers={"Cookie": f"ef_sid={fake_sid}.invalidsignature"})
+    new_cookie = tampered.headers.get("set-cookie", "")
+    assert "ef_sid=" in new_cookie
+    assert fake_sid not in new_cookie
+
+
+def test_delete_workspace_wipes_data_and_cookie(client: TestClient) -> None:
+    created = client.post(
+        "/api/templates",
+        json={"title": "To Be Deleted", "category": "Coding", "prompt": "hello"},
+    )
+    assert created.status_code == 201
+    client.post("/api/providers/openai/credential", json={"apiKey": "sk-test-secret-123456"})
+
+    deleted = client.delete("/api/workspace")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert "Max-Age=0" in deleted.headers.get("set-cookie", "")
+
+    # Next request starts a fresh anonymous workspace: custom template and
+    # keys are gone, built-in templates are back.
+    templates = client.get("/api/templates").json()["templates"]
+    assert all(t["title"] != "To Be Deleted" for t in templates)
+    assert len(templates) >= 6
+    assert client.get("/api/session").json()["session"]["activeKeyCount"] == 0
+
+
+def test_request_body_size_limit(client: TestClient) -> None:
+    huge = client.post(
+        "/api/templates",
+        json={"title": "x", "category": "Coding", "prompt": "y" * (2 * 1024 * 1024)},
+    )
+    assert huge.status_code == 413
+
+
+def test_import_validation_filters_invalid_records(client: TestClient) -> None:
+    backup = {
+        "schema": "evalforge-backup-v1",
+        "mode": "merge",
+        "runs": [
+            {"id": str(uuid.uuid4()), "type": "live", "prompt": "ok", "responses": []},
+            {"id": str(uuid.uuid4()), "type": "not-a-type", "prompt": "bad type", "responses": []},
+            {"id": str(uuid.uuid4()), "type": "live", "prompt": "x" * 20_000, "responses": []},
+            {"id": str(uuid.uuid4()), "type": "live", "prompt": "too many", "responses": [{}] * 65},
+            {"id": str(uuid.uuid4()), "type": "live", "prompt": "huge", "responses": [{"text": "z" * 300_000}]},
+        ],
+        "templates": [
+            {"id": str(uuid.uuid4()), "title": "Good Template", "category": "Coding", "prompt": "hi"},
+            {"id": str(uuid.uuid4()), "title": "Bad Template", "category": "Coding", "prompt": "y" * 9_000},
+        ],
+        "promptVersions": [
+            {"id": str(uuid.uuid4()), "name": "V", "label": "V1", "systemInstruction": "be brief"},
+            {"id": str(uuid.uuid4()), "name": "Bad", "label": "V2", "systemInstruction": "s" * 7_000},
+        ],
+    }
+    imp = client.post("/api/session/import", json=backup)
+    assert imp.status_code == 200
+    assert imp.json()["imported"]["runs"] == 1
+    assert imp.json()["imported"]["promptVersions"] == 1
+    titles = [t["title"] for t in client.get("/api/templates").json()["templates"]]
+    assert "Good Template" in titles
+    assert "Bad Template" not in titles
+
+
+def test_unknown_model_pricing_is_null() -> None:
+    from backend.pricing import estimate_cost_usd, find_model_pricing
+
+    assert find_model_pricing("openai", "totally-unknown-model-xyz") == (None, None)
+    assert estimate_cost_usd("openai", "totally-unknown-model-xyz", 1000, 500) is None
+    assert estimate_cost_usd("groq", "some-new-model", 1000, 500) is None
+
+
+def test_provider_test_probes_at_most_three_models(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import backend.providers as providers_mod
+
+    providers_mod.invalidate_model_cache()
+    candidates = [
+        {"id": f"model-{i}", "providerId": "groq", "displayName": f"Model {i}", "isDefault": i == 0}
+        for i in range(5)
+    ]
+    calls: list[str] = []
+
+    async def _fake_list(provider_id: str, discover: bool = False) -> list[dict[str, Any]]:
+        return candidates
+
+    async def _fake_generate(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs["model_id"])
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(providers_mod, "get_provider_credential", lambda pid: ("gsk_test_key", "session", "gsk_…_key"))
+    monkeypatch.setattr(providers_mod, "list_models_for_provider", _fake_list)
+    monkeypatch.setattr(providers_mod, "generate_with_provider", _fake_generate)
+
+    result = asyncio.run(providers_mod.test_provider_connection("groq"))
+    assert result["ok"] is False
+    assert result["probedCount"] == 3
+    assert result["modelCount"] == 5
+    assert calls == ["model-0", "model-1", "model-2"]
+
+
+def test_security_headers_present(client: TestClient) -> None:
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert "frame-ancestors 'none'" in r.headers.get("content-security-policy", "")
+    assert "fonts.googleapis.com" in r.headers.get("content-security-policy", "")
+    assert r.headers.get("x-frame-options") == "DENY"
+    assert r.headers.get("x-content-type-options") == "nosniff"
+
+
+def test_prompt_version_cap(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import backend.main as main_mod
+
+    monkeypatch.setattr(main_mod, "MAX_PROMPT_VERSIONS_PER_SESSION", 1)
+    first = client.post(
+        "/api/prompt-versions",
+        json={"name": "One", "label": "V1", "systemInstruction": "Be brief."},
+    )
+    assert first.status_code == 201
+    second = client.post(
+        "/api/prompt-versions",
+        json={"name": "Two", "label": "V2", "systemInstruction": "Be thorough."},
+    )
+    assert second.status_code == 400
+
+
+def test_forwarded_headers_ignored_unless_trusted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = {
+        "Origin": "https://evil.example.com",
+        "Host": "127.0.0.1:8000",
+        "X-Forwarded-Host": "evil.example.com",
+    }
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    blocked = client.put("/api/settings", json={"maxConcurrency": 2}, headers=headers)
+    assert blocked.status_code == 403
+
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
+    allowed = client.put("/api/settings", json={"maxConcurrency": 2}, headers=headers)
+    assert allowed.status_code == 200

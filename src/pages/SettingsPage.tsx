@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, Loader2, RotateCcw, Save, ShieldCheck, Upload } from 'lucide-react';
+import { Download, Loader2, RotateCcw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { api, apiUrl } from '../services/api';
 import type { AppSettings } from '../types';
 
@@ -19,6 +19,8 @@ export function SettingsPage() {
   const [importing, setImporting] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     api
@@ -96,6 +98,19 @@ export function SettingsPage() {
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const handleDeleteWorkspace = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteWorkspace();
+      window.location.href = '/';
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete workspace.');
+      setDeleting(false);
+      setConfirmingDelete(false);
     }
   };
 
@@ -325,6 +340,12 @@ export function SettingsPage() {
             <strong style={{ color: 'var(--ef-ink)' }}>Temporary in-memory keys:</strong> Keys are encrypted in RAM with AES-256-GCM and auto-expire after your chosen 15 min to 2 hr window.
           </li>
           <li>
+            <strong style={{ color: 'var(--ef-ink)' }}>No account needed:</strong> Your anonymous workspace lives in this browser via a cookie. Clearing cookies loses access to it — export a JSON backup above to keep your data.
+          </li>
+          <li>
+            <strong style={{ color: 'var(--ef-ink)' }}>What is stored:</strong> Prompts, uploaded documents, and model responses are stored in the server database until the retention period ends or you delete the workspace below. API keys are never stored — they exist only in server RAM until they expire.
+          </li>
+          <li>
             <strong style={{ color: 'var(--ef-ink)' }}>Isolated session data:</strong> Evaluation runs, uploaded documents, prompt versions, and settings are scoped strictly to your browser session.
           </li>
           <li>
@@ -336,6 +357,49 @@ export function SettingsPage() {
             Manage API keys &amp; session expiration
           </Link>
         </div>
+      </section>
+      <section className="ef-card space-y-3 rounded-xl p-5 text-xs" style={{ color: 'var(--ef-ink-muted)', borderColor: 'var(--ef-fail)' }}>
+        <h3 className="text-sm font-semibold" style={{ color: 'var(--ef-fail)' }}>
+          Danger zone
+        </h3>
+        <p className="leading-relaxed">
+          Delete this anonymous workspace permanently: evaluation history, uploaded documents, prompt versions, experiments, templates, settings, and any API keys held in server memory. This cannot be undone — export a backup first if you want to keep anything.
+        </p>
+        {confirmingDelete ? (
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <span style={{ color: 'var(--ef-ink)' }}>Are you sure? This deletes everything in this workspace.</span>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleDeleteWorkspace()}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              style={{ backgroundColor: 'var(--ef-fail)' }}
+            >
+              {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} /> : <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />}
+              <span>Yes, delete my workspace</span>
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmingDelete(false)}
+              className="ef-btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium"
+              style={{ borderColor: 'var(--ef-fail)', color: 'var(--ef-fail)' }}
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Delete my workspace</span>
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

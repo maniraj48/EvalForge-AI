@@ -21,21 +21,24 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .database import check_db_health, get_database_backend, init_db
+from .database import check_db_health, get_database_backend, init_db, missing_tables
 from .document_service import MAX_FILE_SIZE_BYTES, ingest_document, retrieve_relevant_passages
 from .env import (
     ALLOWED_SESSION_TTL_MINUTES,
     MAX_SESSION_TTL_MINUTES,
+    SESSION_SECRET_EPHEMERAL,
     clear_all_session_keys,
     clear_session_provider_key,
-    get_current_session_id,
+    get_provider_credential,
     get_session_status,
     log_event,
     reset_current_session_id,
     set_current_session_id,
     set_session_provider_key,
     set_session_ttl_minutes,
+    sign_session_id,
     sweep_expired_sessions,
+    verify_signed_session_id,
 )
 from .evaluation import evaluate_response
 from .pricing import estimate_cost_usd
@@ -49,6 +52,7 @@ from .providers import (
 )
 from .store import (
     MAX_DOCUMENTS_PER_SESSION,
+    MAX_PROMPT_VERSIONS_PER_SESSION,
     MAX_TEMPLATES_PER_SESSION,
     add_document,
     add_evaluation_run,
@@ -61,6 +65,8 @@ from .store import (
     delete_evaluation_run,
     delete_prompt_version,
     delete_template,
+    delete_workspace,
+    get_retention_seconds,
     get_templates,
     load_store,
     prune_stale_session_files,
@@ -138,9 +144,17 @@ class _RateLimiter:
         self.window_sec = window_sec
         self.max_requests = max_requests
         self._buckets: dict[str, tuple[int, float]] = {}
+        self._last_prune = 0.0
+
+    def prune(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        self._buckets = {k: v for k, v in self._buckets.items() if v[1] > now}
+        self._last_prune = now
 
     def check(self, key: str) -> int | None:
         now = time.monotonic()
+        if now - self._last_prune > 60:
+            self.prune(now)
         count, reset_at = self._buckets.get(key, (0, 0.0))
         if reset_at <= now:
             self._buckets[key] = (1, now + self.window_sec)
@@ -173,10 +187,27 @@ async def _lifespan(_app: FastAPI):
     init_db()
     prune_stale_session_files()
 
+    if SESSION_SECRET_EPHEMERAL:
+        log_event(
+            "warn",
+            "ephemeral_session_secret",
+            {"detail": "SESSION_SECRET/ENCRYPTION_KEY unset: workspace cookies will not survive a restart. Set one in production."},
+        )
+
     async def _housekeeper() -> None:
+        ticks = 0
         while True:
             await asyncio.sleep(60)
+            ticks += 1
             sweep_expired_sessions()
+            _api_limiter.prune()
+            _heavy_limiter.prune()
+            _prune_workspace_creations()
+            if ticks % 60 == 0:  # hourly retention pruning, not only at startup
+                try:
+                    await asyncio.to_thread(prune_stale_session_files)
+                except Exception as err:  # keep housekeeper alive
+                    log_event("warn", "retention_prune_failed", {"error": str(err)})
 
     task = asyncio.create_task(_housekeeper())
     log_event("info", "fastapi_server_started", {"framework": "FastAPI"})
@@ -205,74 +236,197 @@ app.add_middleware(
 )
 
 
-def _set_session_cookie(request: Request, response: Response, sid: str, max_age_sec: int | None = None) -> None:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    is_https = proto == "https"
-    age = max(0, min(max_age_sec if max_age_sec is not None else MAX_SESSION_TTL_MINUTES * 60, MAX_SESSION_TTL_MINUTES * 60))
-    attrs = f"{SESSION_COOKIE}={sid}; Path=/; HttpOnly; Max-Age={age}; "
+def _trust_proxy_headers() -> bool:
+    """Only honor X-Forwarded-* when explicitly behind a trusted proxy
+    (e.g. Render). Otherwise those headers are attacker-controlled."""
+    return os.environ.get("TRUST_PROXY_HEADERS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _client_ip(request: Request) -> str:
+    if _trust_proxy_headers():
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def _request_scheme(request: Request) -> str:
+    if _trust_proxy_headers():
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+        if proto:
+            return proto
+    return request.url.scheme
+
+
+def _request_host(request: Request) -> str:
+    if _trust_proxy_headers():
+        host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+        if host:
+            return host
+    return request.headers.get("host") or ""
+
+
+# Anonymous workspace cookie: long-lived (matches DB retention) and refreshed
+# on activity. This is separate from the short API-key TTL in the vault.
+def _set_workspace_cookie(request: Request, response: Response, sid: str) -> None:
+    is_https = _request_scheme(request) == "https"
+    age = get_retention_seconds()
+    attrs = f"{SESSION_COOKIE}={sign_session_id(sid)}; Path=/; HttpOnly; Max-Age={age}; "
     attrs += "SameSite=None; Secure; Partitioned" if is_https else "SameSite=Lax"
     response.headers.append("Set-Cookie", attrs)
+
+
+def _expire_workspace_cookie(request: Request, response: Response) -> None:
+    is_https = _request_scheme(request) == "https"
+    attrs = f"{SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; "
+    attrs += "SameSite=None; Secure; Partitioned" if is_https else "SameSite=Lax"
+    response.headers.append("Set-Cookie", attrs)
+
+
+# Per-IP cap on brand-new anonymous workspaces (generous for shared NAT).
+_WORKSPACE_CREATION_LIMIT = 100
+_WORKSPACE_CREATION_WINDOW_SEC = 3600.0
+_workspace_creations: dict[str, list[float]] = {}
+
+
+def _prune_workspace_creations(now: float | None = None) -> None:
+    now = time.monotonic() if now is None else now
+    cutoff = now - _WORKSPACE_CREATION_WINDOW_SEC
+    for ip in list(_workspace_creations):
+        kept = [t for t in _workspace_creations[ip] if t > cutoff]
+        if kept:
+            _workspace_creations[ip] = kept
+        else:
+            del _workspace_creations[ip]
+
+
+def _allow_new_workspace(client_ip: str) -> bool:
+    now = time.monotonic()
+    _prune_workspace_creations(now)
+    entries = _workspace_creations.setdefault(client_ip, [])
+    if len(entries) >= _WORKSPACE_CREATION_LIMIT:
+        return False
+    entries.append(now)
+    return True
+
+
+# Request body caps. Uploads already cap the file at 10 MB; allow multipart
+# overhead. Backup import is the only legitimately large JSON payload.
+_MAX_JSON_BODY_BYTES = 1 * 1024 * 1024
+_MAX_IMPORT_BODY_BYTES = 16 * 1024 * 1024
+_MAX_UPLOAD_BODY_BYTES = MAX_FILE_SIZE_BYTES + 1 * 1024 * 1024
+
+
+def _body_limit_for(path: str) -> int:
+    if path == "/api/documents/upload":
+        return _MAX_UPLOAD_BODY_BYTES
+    if path == "/api/session/import":
+        return _MAX_IMPORT_BODY_BYTES
+    return _MAX_JSON_BODY_BYTES
+
+
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: blob: https:; "
+    "connect-src 'self' https:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+
+def _apply_security_headers(response: Response) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = _CSP
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
 
 
 @app.middleware("http")
 async def security_and_session_middleware(request: Request, call_next: Any) -> Response:
     path = request.url.path
-    if path.startswith("/api"):
-        client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
-            request.client.host if request.client else "unknown"
-        )
-        if path != "/api/health":
-            retry = _api_limiter.check(client_ip)
-            if retry is not None:
-                return JSONResponse(
-                    status_code=429,
-                    content={"error": f"Too many requests. Please wait {retry}s and try again."},
-                    headers={"Retry-After": str(retry)},
-                )
-        if _is_heavy_route(path):
-            retry = _heavy_limiter.check(client_ip)
-            if retry is not None:
-                return JSONResponse(
-                    status_code=429,
-                    content={"error": f"Too many requests. Please wait {retry}s and try again."},
-                    headers={"Retry-After": str(retry)},
-                )
+    if not path.startswith("/api") or path == "/api/health":
+        return _apply_security_headers(await call_next(request))
 
-        # Same-origin / trusted-origin CSRF check on cookie-authenticated mutations
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            origin = request.headers.get("origin")
-            if origin:
-                host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-                try:
-                    parsed_origin = urlparse(origin)
-                    origin_host = parsed_origin.netloc
-                    normalized_origin = f"{parsed_origin.scheme}://{parsed_origin.netloc}".rstrip("/")
-                except ValueError:
-                    return JSONResponse(status_code=403, content={"error": "Invalid request origin."})
-                is_same_host = bool(host and origin_host == host)
-                is_trusted_origin = normalized_origin in _ALLOWED_ORIGINS
-                if not is_same_host and not is_trusted_origin:
-                    return JSONResponse(
-                        status_code=403,
-                        content={"error": "Cross-origin state-changing request rejected."},
-                    )
+    client_ip = _client_ip(request)
+    retry = _api_limiter.check(client_ip)
+    if retry is not None:
+        return _apply_security_headers(JSONResponse(
+            status_code=429,
+            content={"error": f"Too many requests. Please wait {retry}s and try again."},
+            headers={"Retry-After": str(retry)},
+        ))
+    if _is_heavy_route(path):
+        retry = _heavy_limiter.check(client_ip)
+        if retry is not None:
+            return _apply_security_headers(JSONResponse(
+                status_code=429,
+                content={"error": f"Too many requests. Please wait {retry}s and try again."},
+                headers={"Retry-After": str(retry)},
+            ))
 
-        existing = request.cookies.get(SESSION_COOKIE, "")
-        sid = existing if existing and SID_RE.match(existing) else str(uuid.uuid4())
-        token = set_current_session_id(sid)
-        try:
-            response = await call_next(request)
-        finally:
-            reset_current_session_id(token)
-        if existing != sid:
-            _set_session_cookie(request, response, sid)
+    # Body-size limit (streamed, so chunked bodies are covered too).
+    if request.method in ("POST", "PUT", "PATCH"):
+        limit = _body_limit_for(path)
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                return _apply_security_headers(JSONResponse(
+                    status_code=413,
+                    content={"error": "Request body too large."},
+                ))
+            chunks.append(chunk)
+        request._body = b"".join(chunks)  # noqa: SLF001 - replay for downstream
+
+    # Same-origin / trusted-origin CSRF check on cookie-authenticated mutations
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin:
+            host = _request_host(request)
+            try:
+                parsed_origin = urlparse(origin)
+                origin_host = parsed_origin.netloc
+                normalized_origin = f"{parsed_origin.scheme}://{parsed_origin.netloc}".rstrip("/")
+            except ValueError:
+                return _apply_security_headers(JSONResponse(status_code=403, content={"error": "Invalid request origin."}))
+            is_same_host = bool(host and origin_host == host)
+            is_trusted_origin = normalized_origin in _ALLOWED_ORIGINS
+            if not is_same_host and not is_trusted_origin:
+                return _apply_security_headers(JSONResponse(
+                    status_code=403,
+                    content={"error": "Cross-origin state-changing request rejected."},
+                ))
+
+    existing_sid = verify_signed_session_id(request.cookies.get(SESSION_COOKIE, ""))
+    if existing_sid and SID_RE.match(existing_sid):
+        sid = existing_sid.lower()
     else:
+        # Absent, unsigned or tampered cookie => brand-new anonymous workspace.
+        if not _allow_new_workspace(client_ip):
+            return _apply_security_headers(JSONResponse(
+                status_code=429,
+                content={"error": "Too many new workspaces from this network. Please wait and try again."},
+                headers={"Retry-After": "3600"},
+            ))
+        sid = str(uuid.uuid4())
+    token = set_current_session_id(sid)
+    try:
         response = await call_next(request)
-
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    return response
+    finally:
+        reset_current_session_id(token)
+    if getattr(request.state, "workspace_deleted", False):
+        _expire_workspace_cookie(request, response)
+    else:
+        _set_workspace_cookie(request, response, sid)
+    return _apply_security_headers(response)
 
 
 # -----------------------------------------------------------------------------
@@ -413,6 +567,8 @@ async def health() -> Response:
         "dbOk": db_ok,
         "timestamp": _utc_now(),
     }
+    if not db_ok:
+        payload["missingTables"] = missing_tables()
     return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
 
@@ -422,27 +578,41 @@ async def get_session() -> dict[str, Any]:
 
 
 @app.put("/api/session/ttl")
-async def put_session_ttl(request: Request, body: SessionTtlPayload) -> Response:
+async def put_session_ttl(body: SessionTtlPayload) -> Response:
     if body.ttlMinutes not in ALLOWED_SESSION_TTL_MINUTES:
         return JSONResponse(
             status_code=400,
             content={"error": f"Choose one of: {', '.join(str(x) for x in ALLOWED_SESSION_TTL_MINUTES)} minutes."},
         )
+    # Key TTL only; middleware refreshes the long-lived workspace cookie.
     session = set_session_ttl_minutes(body.ttlMinutes)
-    res = JSONResponse({"session": session})
-    sid = get_current_session_id()
-    if sid:
-        _set_session_cookie(request, res, sid, session["ttlMinutes"] * 60)
-    return res
+    return JSONResponse({"session": session})
 
 
 @app.delete("/api/session/keys")
 async def delete_session_keys() -> dict[str, Any]:
+    for provider_id in PROVIDER_META:
+        api_key, _, _ = get_provider_credential(provider_id)
+        if api_key:
+            invalidate_model_cache(provider_id, api_key)
     session = clear_all_session_keys()
-    invalidate_model_cache()
     providers = await list_provider_statuses(False)
     log_event("info", "session_keys_cleared")
     return {"ok": True, "session": session, "providers": providers}
+
+
+@app.delete("/api/workspace")
+async def delete_current_workspace(request: Request) -> dict[str, Any]:
+    """Delete this anonymous workspace: DB records, in-memory keys, cookie."""
+    for provider_id in PROVIDER_META:
+        api_key, _, _ = get_provider_credential(provider_id)
+        if api_key:
+            invalidate_model_cache(provider_id, api_key)
+    clear_all_session_keys()
+    deleted = delete_workspace()
+    request.state.workspace_deleted = True
+    log_event("info", "workspace_deleted", {"existed": deleted})
+    return {"ok": True, "deleted": deleted}
 
 
 @app.get("/api/providers")
@@ -451,28 +621,28 @@ async def get_providers(discover: bool = Query(default=False)) -> dict[str, Any]
 
 
 @app.post("/api/providers/{provider_id}/credential")
-async def set_credential(request: Request, provider_id: str, body: CredentialPayload) -> Response:
+async def set_credential(provider_id: str, body: CredentialPayload) -> Response:
     if provider_id not in PROVIDER_META:
         return JSONResponse(status_code=400, content={"error": "Unknown provider identifier."})
+    old_key, _, _ = get_provider_credential(provider_id)
+    if old_key:
+        invalidate_model_cache(provider_id, old_key)
     session = set_session_provider_key(provider_id, body.apiKey, body.ttlMinutes)
-    invalidate_model_cache(provider_id)
     update_provider_pref(provider_id, {"enabled": True})
     log_event("info", "provider_credential_updated", {"providerId": provider_id})
     statuses = await list_provider_statuses(True)
     provider = next((p for p in statuses if p["id"] == provider_id), None)
-    res = JSONResponse({"provider": provider, "session": session})
-    sid = get_current_session_id()
-    if sid:
-        _set_session_cookie(request, res, sid, session["ttlMinutes"] * 60)
-    return res
+    return JSONResponse({"provider": provider, "session": session})
 
 
 @app.delete("/api/providers/{provider_id}/credential")
 async def delete_credential(provider_id: str) -> Response:
     if provider_id not in PROVIDER_META:
         return JSONResponse(status_code=400, content={"error": "Unknown provider identifier."})
+    old_key, _, _ = get_provider_credential(provider_id)
+    if old_key:
+        invalidate_model_cache(provider_id, old_key)
     session = clear_session_provider_key(provider_id)
-    invalidate_model_cache(provider_id)
     update_provider_pref(provider_id, {"lastTestOk": None, "lastTestMessage": None, "lastTestedAt": None})
     statuses = await list_provider_statuses(False)
     provider = next((p for p in statuses if p["id"] == provider_id), None)
@@ -1139,6 +1309,11 @@ async def get_prompt_versions() -> dict[str, Any]:
 
 @app.post("/api/prompt-versions")
 async def create_prompt_version(body: PromptVersionPayload) -> Response:
+    if len(load_store()["promptVersions"]) >= MAX_PROMPT_VERSIONS_PER_SESSION:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"Prompt version limit reached ({MAX_PROMPT_VERSIONS_PER_SESSION} per session)."},
+        )
     pv = add_prompt_version(
         {
             "id": str(uuid.uuid4()),
@@ -1428,25 +1603,88 @@ async def export_session() -> Response:
     )
 
 
+_IMPORT_RUN_TYPES = {"live", "document", "experiment", "research", "batch"}
+_MAX_IMPORT_RUN_BYTES = 256 * 1024
+_MAX_IMPORT_RESPONSES_PER_RUN = 64
+
+
+def _is_str(value: Any, max_len: int) -> bool:
+    return isinstance(value, str) and len(value) <= max_len
+
+
+def _serialized_size(value: Any) -> int:
+    try:
+        return len(json.dumps(value, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return _MAX_IMPORT_RUN_BYTES + 1
+
+
+def _valid_import_run(r: dict[str, Any]) -> bool:
+    return (
+        _is_str(r.get("id"), 64)
+        and _is_str(r.get("prompt"), 16_000)
+        and isinstance(r.get("responses"), list)
+        and len(r["responses"]) <= _MAX_IMPORT_RESPONSES_PER_RUN
+        and r.get("type", "live") in _IMPORT_RUN_TYPES
+        and _is_str(r.get("taskCategory", "General Q&A"), 80)
+        and _is_str(r.get("createdAt", ""), 64)
+        and (r.get("documentName") is None or _is_str(r.get("documentName"), 255))
+        and (r.get("notes") is None or _is_str(r.get("notes"), 2_000))
+        and _serialized_size(r) <= _MAX_IMPORT_RUN_BYTES
+    )
+
+
+def _valid_import_experiment(e: dict[str, Any]) -> bool:
+    version_ids = e.get("versionIds", [])
+    models = e.get("models", [])
+    return (
+        _is_str(e.get("id"), 64)
+        and _is_str(e.get("title"), 200)
+        and _is_str(e.get("runId"), 64)
+        and _is_str(e.get("query", ""), 8_000)
+        and _is_str(e.get("modelKey", ""), 200)
+        and e.get("providerId", "gemini") in PROVIDER_META
+        and _is_str(e.get("modelId", ""), 160)
+        and isinstance(version_ids, list)
+        and len(version_ids) <= 10
+        and all(_is_str(v, 64) for v in version_ids)
+        and isinstance(models, list)
+        and len(models) <= 20
+        and _serialized_size(e) <= _MAX_IMPORT_RUN_BYTES
+    )
+
+
+def _valid_import_prompt_version(pv: dict[str, Any]) -> bool:
+    return (
+        _is_str(pv.get("id"), 64)
+        and _is_str(pv.get("name", pv.get("label", "")), 160)
+        and _is_str(pv.get("label"), 64)
+        and _is_str(pv.get("systemInstruction"), 6_000)
+        and _is_str(pv.get("templateNotes", ""), 500)
+    )
+
+
+def _valid_import_template(t: dict[str, Any]) -> bool:
+    return (
+        _is_str(t.get("id"), 64)
+        and _is_str(t.get("title"), 160)
+        and _is_str(t.get("category", "General Q&A"), 80)
+        and _is_str(t.get("prompt"), 8_000)
+        and (t.get("systemInstruction") is None or _is_str(t.get("systemInstruction"), 4_000))
+        and (t.get("referenceAnswer") is None or _is_str(t.get("referenceAnswer"), 4_000))
+    )
+
+
 @app.post("/api/session/import")
 async def import_session(body: BackupImportPayload) -> dict[str, Any]:
-    valid_runs = [
-        r for r in (body.runs or [])
-        if isinstance(r.get("id"), str) and isinstance(r.get("prompt"), str) and isinstance(r.get("responses"), list)
-    ]
-    valid_exps = [
-        e for e in (body.experiments or [])
-        if isinstance(e.get("id"), str) and isinstance(e.get("title"), str) and isinstance(e.get("runId"), str)
-    ]
+    valid_runs = [r for r in (body.runs or []) if _valid_import_run(r)]
+    valid_exps = [e for e in (body.experiments or []) if _valid_import_experiment(e)]
     valid_pvs = [
         {**pv, "templateNotes": pv.get("templateNotes", "")}
         for pv in (body.promptVersions or [])
-        if isinstance(pv.get("id"), str) and isinstance(pv.get("label"), str) and isinstance(pv.get("systemInstruction"), str)
+        if _valid_import_prompt_version(pv)
     ]
-    valid_tpls = [
-        t for t in (body.templates or [])
-        if isinstance(t.get("id"), str) and isinstance(t.get("title"), str) and isinstance(t.get("prompt"), str)
-    ]
+    valid_tpls = [t for t in (body.templates or []) if _valid_import_template(t)]
 
     apply_session_import(
         mode=body.mode,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -30,6 +31,31 @@ _MASTER_KEY: bytes = (
 )
 _AESGCM = AESGCM(_MASTER_KEY)
 
+# Anonymous workspace cookie signing. Prefer a dedicated SESSION_SECRET; fall
+# back to ENCRYPTION_KEY so a single production secret covers both. If neither
+# is set we use an ephemeral per-boot secret (local dev only): every restart
+# then invalidates workspace cookies and orphans saved workspaces, so
+# production must set one of them (the app logs a startup warning).
+_session_secret_raw = os.environ.get("SESSION_SECRET") or _raw_key
+SESSION_SECRET_EPHEMERAL = not _session_secret_raw
+_SESSION_SIGNING_KEY = hashlib.sha256(
+    b"evalforge-workspace-cookie:" + (_session_secret_raw.encode("utf-8") if _session_secret_raw else os.urandom(32))
+).digest()
+
+
+def sign_session_id(sid: str) -> str:
+    sig = hmac.new(_SESSION_SIGNING_KEY, sid.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{sid}.{sig}"
+
+
+def verify_signed_session_id(value: str | None) -> str | None:
+    """Return the sid only if the cookie value carries a valid signature."""
+    if not value or "." not in value:
+        return None
+    sid, _, sig = value.rpartition(".")
+    expected = hmac.new(_SESSION_SIGNING_KEY, sid.encode("utf-8"), hashlib.sha256).hexdigest()
+    return sid if hmac.compare_digest(sig, expected) else None
+
 _current_sid: ContextVar[str | None] = ContextVar("ef_sid", default=None)
 _lock = threading.Lock()
 _SENSITIVE_LOG_KEY_RE = re.compile(r"key|secret|token|authorization|password", re.I)
@@ -47,6 +73,7 @@ class SessionRecord:
     secrets: dict[str, EncryptedSecret] = field(default_factory=dict)
     ttl_minutes: int = DEFAULT_SESSION_TTL_MINUTES
     expires_at: float | None = None  # Unix epoch seconds
+    updated_at: float = field(default_factory=time.time)
 
 
 _sessions: dict[str, SessionRecord] = {}
@@ -73,11 +100,17 @@ def _clamp_ttl_minutes(raw: int | float | None) -> int:
     return min(MAX_SESSION_TTL_MINUTES, int(rounded))
 
 
+# Empty records (TTL chosen, no keys yet) are kept briefly so the chosen TTL
+# survives until a key is added, then pruned so the dict cannot grow forever.
+_EMPTY_SESSION_MAX_AGE_SEC = 2 * 60 * 60
+
+
 def _prune_expired_unlocked(now: float) -> None:
     expired = [
         sid
         for sid, rec in _sessions.items()
-        if rec.expires_at is not None and rec.expires_at <= now
+        if (rec.expires_at is not None and rec.expires_at <= now)
+        or (not rec.secrets and now - rec.updated_at > _EMPTY_SESSION_MAX_AGE_SEC)
     ]
     for sid in expired:
         del _sessions[sid]
@@ -167,6 +200,7 @@ def set_session_ttl_minutes(ttl_minutes: int) -> dict[str, Any]:
             raise RuntimeError("Missing user session context.")
         safe_minutes = _clamp_ttl_minutes(ttl_minutes)
         rec.ttl_minutes = safe_minutes
+        rec.updated_at = time.time()
         if rec.secrets:
             rec.expires_at = time.time() + min(safe_minutes * 60, MAX_SESSION_TTL_SECONDS)
         else:
@@ -184,6 +218,7 @@ def set_session_provider_key(
         rec = _get_session_unlocked(create=True)
         if rec is None:
             raise RuntimeError("Missing user session context for storing credential.")
+        rec.updated_at = time.time()
         if ttl_minutes is not None:
             rec.ttl_minutes = _clamp_ttl_minutes(ttl_minutes)
         if not cleaned:

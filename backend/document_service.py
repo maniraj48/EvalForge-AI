@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 import re
 import uuid
 from datetime import datetime, timezone
@@ -17,6 +18,11 @@ MAX_CHUNKS = 60
 CHUNK_SIZE_CHARS = 950
 CHUNK_OVERLAP_CHARS = 150
 ALLOWED_EXTENSIONS = (".pdf", ".docx", ".txt", ".md")
+# Parser safety caps: a small upload must not expand into unbounded work.
+MAX_PDF_PAGES = 200
+MAX_EXTRACTED_CHARS = 1_000_000
+MAX_DOCX_ENTRIES = 2_000
+MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 
 
 def extract_text_from_bytes(content: bytes, filename: str) -> str:
@@ -25,14 +31,45 @@ def extract_text_from_bytes(content: bytes, filename: str) -> str:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(content))
-        pages = [(p.extract_text() or "") for p in reader.pages]
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise ValueError(f"PDF has too many pages (limit {MAX_PDF_PAGES}).")
+        pages: list[str] = []
+        total = 0
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            total += len(text)
+            if total > MAX_EXTRACTED_CHARS:
+                raise ValueError("Extracted document text is too large to index.")
+            pages.append(text)
         return "\n".join(pages).strip()
     if lower.endswith(".docx"):
+        # DOCX is a zip: check entry count and uncompressed size before parsing.
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_DOCX_ENTRIES:
+                    raise ValueError("DOCX contains too many internal files.")
+                if sum(i.file_size for i in infos) > MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise ValueError("DOCX uncompressed content is too large.")
+        except zipfile.BadZipFile as err:
+            raise ValueError("Uploaded DOCX file is not a valid document.") from err
         from docx import Document
 
         doc = Document(io.BytesIO(content))
-        return "\n".join(p.text for p in doc.paragraphs).strip()
-    return content.decode("utf-8", errors="replace").strip()
+        parts = [p.text for p in doc.paragraphs]
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [c.text.strip() for c in row.cells]
+                if any(cells):
+                    parts.append(" | ".join(cells))
+        extracted = "\n".join(parts).strip()
+        if len(extracted) > MAX_EXTRACTED_CHARS:
+            raise ValueError("Extracted document text is too large to index.")
+        return extracted
+    extracted = content.decode("utf-8", errors="replace").strip()
+    if len(extracted) > MAX_EXTRACTED_CHARS:
+        raise ValueError("Extracted document text is too large to index.")
+    return extracted
 
 
 def chunk_text(raw: str) -> list[dict[str, Any]]:

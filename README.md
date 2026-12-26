@@ -12,7 +12,8 @@ EvalForge AI is a **FastAPI (Python) + React** BYOK workbench for running prompt
 - **Prompt experimentation** — Versioned system instructions (V1, V2, V3...) tested side-by-side across 1–20 models simultaneously.
 - **Customizable template library** — Accessible from every page via the top bar, `⌘K` palette, and inline buttons with search, categories, CRUD, duplicate, and reset defaults.
 - **Evaluation history & exports** — Search, filter, inspect, re-run, review manually, export CSV/PDF, or back up/restore JSON.
-- **Strict BYOK key sessions** — API keys are encrypted in server RAM (AES-256-GCM), scoped to your browser session (`HttpOnly` cookie), never persisted to disk, never returned in full, and auto-expire after your chosen 15 min / 30 min / 1 hr / 2 hr window.
+- **Anonymous, no sign-up** — EvalForge is for testing and experimenting, so there is no login. Your workspace lives in this browser via a signed `HttpOnly` cookie (refreshed on use, kept for `SESSION_RETENTION_DAYS`); clearing cookies loses it, so export a JSON backup to keep your data. Prompts, documents, and responses are stored in the server database until retention ends or you delete the workspace in Settings.
+- **Strict BYOK key sessions** — API keys are encrypted in server RAM (AES-256-GCM), never persisted to disk, never returned in full, and auto-expire after your chosen 15 min / 30 min / 1 hr / 2 hr window. This key TTL is separate from the longer workspace cookie.
 - **Zero-cost local scoring** — Deterministic relevance, completeness, reference overlap, faithfulness, and hallucination-risk scoring with no hidden AI judge calls.
 
 ## Running Locally (FastAPI + React)
@@ -40,29 +41,37 @@ Open `http://localhost:3000`.
 ### Single-server production mode (FastAPI serving compiled React `dist/`)
 
 ```bash
-npm install && npm run build
+npm ci && npm run build
 uvicorn backend.main:app --host 0.0.0.0 --port 3000
 ```
 
 ## Production Deployment (Docker — FastAPI + React + PostgreSQL)
 
 ```bash
-cp .env.example .env   # set POSTGRES_PASSWORD and ENCRYPTION_KEY
+cp .env.example .env   # set strong POSTGRES_PASSWORD and ENCRYPTION_KEY
 docker compose up --build -d
 ```
 
-- Multi-stage build compiles React (`dist/`) with Node, then runs **Python 3.11 + FastAPI + Uvicorn + Alembic** as a non-root `appuser` on port `3000`.
-- Runs **PostgreSQL 16** (`postgres` service) with persistent `postgres_data` volume and automatic `alembic upgrade head` migrations on startup. Falls back to SQLite (`data/evalforge.db`) when `DATABASE_URL` is unset for local development.
-- Automatically prunes abandoned session workspaces after `SESSION_RETENTION_DAYS` (default: `30`).
-- Includes `/api/health` healthcheck, security headers, CORS (`ALLOWED_ORIGINS`), origin validation, and sliding-window request rate limiting.
+Production checklist:
 
-### Environment Variables (optional)
+- **Secrets:** set a strong, unique `ENCRYPTION_KEY` (and `POSTGRES_PASSWORD`) in your host's secret store only — never commit them or use the `.env.example` placeholders. `ENCRYPTION_KEY` signs anonymous workspace cookies; if it is unset an ephemeral secret is used and every restart orphans existing workspaces (the app logs a startup warning). Optionally set a dedicated `SESSION_SECRET` for cookie signing.
+- **Database:** use real PostgreSQL via `DATABASE_URL` (e.g. Neon, or the Compose `postgres` service with its persistent volume). SQLite fallback is for local development only. Alembic owns the PostgreSQL schema (`alembic upgrade head` runs on container start; the app does not `create_all` against PostgreSQL, and `/api/health` fails if tables are missing). Back up the database and test a restore before relying on it.
+- **Single instance only:** the API-key vault, rate limits, and model caches are in-process state, so run exactly **1 instance / 1 worker** (the Docker CMD pins `--workers 1`). A restart or redeploy wipes saved API keys — users simply re-enter them; workspaces/history in PostgreSQL survive. Move this state to Redis before scaling out.
+- **Origin & HTTPS:** serve over HTTPS, prefer the single-container same-origin setup (FastAPI serving the React build), and set `ALLOWED_ORIGINS` to your exact production origin (no trailing slash).
+- **Behind a proxy:** if your host terminates TLS and sets `X-Forwarded-For/Proto/Host` (e.g. Render), set `TRUST_PROXY_HEADERS=true` so rate limiting, the cookie `Secure` flag, and CSRF origin checks use the real client values. Never enable it when the app is directly exposed — those headers would be attacker-controlled.
+- **Port:** the app, Compose port mapping, and healthchecks all follow `$PORT` (default `3000`), so hosts that inject a port work as-is.
+- Inactive anonymous workspaces are pruned after `SESSION_RETENTION_DAYS` (default: `30`), checked hourly. Users can delete their workspace immediately from Settings.
+- Includes `/api/health` healthcheck, security headers (CSP, frame denial, nosniff), CORS (`ALLOWED_ORIGINS`), origin validation, request body-size limits, and sliding-window rate limiting.
+
+### Environment Variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | HTTP server port |
-| `DATABASE_URL` | `sqlite:///./data/evalforge.db` | SQLAlchemy database URL (SQLite or PostgreSQL) |
-| `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated CORS/CSRF trusted origins |
-| `SESSION_RETENTION_DAYS` | `30` | Days before inactive session workspaces are cleaned up |
-| `ENCRYPTION_KEY` | *(random per boot)* | Optional secret used to derive the in-memory AES-256-GCM key |
+| `PORT` | `3000` | HTTP server port (app, Compose mapping, and healthchecks follow it) |
+| `DATABASE_URL` | `sqlite:///./data/evalforge.db` | SQLAlchemy database URL (PostgreSQL in production, SQLite local only) |
+| `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated CORS/CSRF trusted origins (exact production origin, no trailing slash) |
+| `SESSION_RETENTION_DAYS` | `30` | Workspace cookie lifetime and days before inactive workspaces are cleaned up |
+| `ENCRYPTION_KEY` | *(ephemeral per boot)* | **Required in production.** Strong secret in host secrets; signs workspace cookies and derives the in-memory key-vault key |
+| `SESSION_SECRET` | *(falls back to `ENCRYPTION_KEY`)* | Optional dedicated workspace-cookie signing secret |
+| `TRUST_PROXY_HEADERS` | `false` | Set `true` only behind a trusted proxy (e.g. Render) that sets `X-Forwarded-*` |
 | `VITE_API_BASE_URL` | *(empty — same origin)* | Optional FastAPI base URL when frontend is hosted separately |

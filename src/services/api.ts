@@ -59,6 +59,9 @@ export const api = {
       body: JSON.stringify({ ttlMinutes }),
     }),
 
+  deleteWorkspace: () =>
+    request<{ ok: boolean; deleted: boolean }>('/api/workspace', { method: 'DELETE' }),
+
   clearAllSessionKeys: () =>
     request<{ ok: boolean; session: SessionStatus; providers: ProviderStatus[] }>(
       '/api/session/keys',

@@ -26,6 +26,7 @@ FALLBACK_KEY = "default"
 SAFE_SID_RE = re.compile(r"^[a-f0-9-]{36}$", re.I)
 MAX_DOCUMENTS_PER_SESSION = 20
 MAX_TEMPLATES_PER_SESSION = 100
+MAX_PROMPT_VERSIONS_PER_SESSION = 100
 DEFAULT_RETENTION_DAYS = 30
 
 
@@ -41,6 +42,10 @@ def _get_retention_seconds() -> int:
         days = DEFAULT_RETENTION_DAYS
     days = max(1, min(365, days))
     return days * 24 * 60 * 60
+
+
+def get_retention_seconds() -> int:
+    return _get_retention_seconds()
 
 
 def _resolve_session_key() -> str:
@@ -692,7 +697,7 @@ def apply_session_import(
         existing_run_ids = set(
             db.scalars(select(EvaluationRunRecord.id).where(EvaluationRunRecord.session_id == key)).all()
         )
-        for r in valid_runs[:500]:
+        for r in valid_runs[: max(0, 500 - len(existing_run_ids))]:
             if r["id"] in existing_run_ids:
                 continue
             existing_run_ids.add(r["id"])
@@ -718,7 +723,7 @@ def apply_session_import(
         existing_pv_ids = set(
             db.scalars(select(PromptVersionRecord.id).where(PromptVersionRecord.session_id == key)).all()
         )
-        for pv in valid_pvs[:200]:
+        for pv in valid_pvs[: max(0, MAX_PROMPT_VERSIONS_PER_SESSION - len(existing_pv_ids))]:
             if pv["id"] in existing_pv_ids:
                 continue
             existing_pv_ids.add(pv["id"])
@@ -761,7 +766,7 @@ def apply_session_import(
             existing_tpl_ids = set(
                 db.scalars(select(PromptTemplateRecord.id).where(PromptTemplateRecord.session_id == key)).all()
             )
-            for t in valid_tpls[:MAX_TEMPLATES_PER_SESSION]:
+            for t in valid_tpls[: max(0, MAX_TEMPLATES_PER_SESSION - len(existing_tpl_ids))]:
                 if t["id"] in existing_tpl_ids:
                     continue
                 existing_tpl_ids.add(t["id"])
@@ -779,3 +784,22 @@ def apply_session_import(
                 "rubricWeights": merged_weights,
                 "langfuseConfigured": False,
             }
+
+
+def delete_workspace() -> bool:
+    """Delete the active anonymous workspace and everything in it."""
+    key = _resolve_session_key()
+    with db_session() as db:
+        ws = db.get(SessionWorkspace, key)
+        if ws is None:
+            return False
+        for model in (
+            ExperimentRecord,
+            EvaluationRunRecord,
+            DocumentRecord,
+            PromptVersionRecord,
+            PromptTemplateRecord,
+        ):
+            db.execute(delete(model).where(model.session_id == key))
+        db.delete(ws)
+        return True

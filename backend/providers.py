@@ -93,7 +93,14 @@ _VERIFIED_MODELS_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]
 _VERIFIED_MODELS_TTL_SEC = 300.0
 
 
-def invalidate_model_cache(provider_id: str | None = None) -> None:
+def invalidate_model_cache(provider_id: str | None = None, api_key: str | None = None) -> None:
+    """Invalidate cached models. With api_key, only that user's entries are
+    dropped; without it, all entries for the provider (or everything)."""
+    if provider_id is not None and api_key:
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+        _MODEL_DISCOVERY_CACHE.pop((provider_id, key_hash), None)
+        _VERIFIED_MODELS_CACHE.pop((provider_id, key_hash), None)
+        return
     if provider_id is None:
         _MODEL_DISCOVERY_CACHE.clear()
         _VERIFIED_MODELS_CACHE.clear()
@@ -382,37 +389,36 @@ async def test_provider_connection(provider_id: str) -> dict[str, Any]:
             "message": f"No candidate models found for {name}. Verify your API key.",
         }
 
-    sem = asyncio.Semaphore(6)
-
-    async def _check(model: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        async with sem:
-            ok = await _probe_model(provider_id, model["id"], timeout_ms=8_000)
-            return (model, ok)
-
-    results = await asyncio.gather(*(_check(m) for m in candidates))
+    # Probe at most 3 candidates, sequentially, stopping at the first success.
+    # Probing every discovered model would burn the user's quota/money, and
+    # the discovered list must not shrink to only the probed models.
+    probed = 0
+    verified_model: dict[str, Any] | None = None
+    for model in candidates[:3]:
+        probed += 1
+        if await _probe_model(provider_id, model["id"], timeout_ms=8_000):
+            verified_model = model
+            break
     elapsed = round((time.monotonic() - start) * 1000)
 
-    working: list[dict[str, Any]] = [
-        {**m, "notes": "Verified working."} for m, ok in results if ok
-    ]
-    if working and not any(m.get("isDefault") for m in working):
-        working[0]["isDefault"] = True
-
     now = time.monotonic()
-    if working:
-        _VERIFIED_MODELS_CACHE[cache_key] = (now + _VERIFIED_MODELS_TTL_SEC, working)
-        _MODEL_DISCOVERY_CACHE[cache_key] = (now + _MODEL_DISCOVERY_TTL_SEC, working)
+    if verified_model is not None:
+        _VERIFIED_MODELS_CACHE[cache_key] = (now + _VERIFIED_MODELS_TTL_SEC, candidates)
+        _MODEL_DISCOVERY_CACHE[cache_key] = (now + _MODEL_DISCOVERY_TTL_SEC, candidates)
         return {
             "ok": True,
-            "message": f"Connected to {name} ({elapsed} ms). Verified {len(working)}/{len(candidates)} working models.",
-            "modelCount": len(working),
+            "message": f"Connected to {name} ({elapsed} ms). Verified model {verified_model['id']} after probing {probed} of {len(candidates)} models.",
+            "modelCount": len(candidates),
+            "verifiedModelId": verified_model["id"],
+            "probedCount": probed,
         }
 
     _VERIFIED_MODELS_CACHE.pop(cache_key, None)
     return {
         "ok": False,
-        "message": f"Could not verify any working models for {name} (0/{len(candidates)} responded within 8s). Check your API key or quota.",
-        "modelCount": 0,
+        "message": f"Could not verify {name}: none of the first {probed} candidate models responded within 8s. Check your API key or quota.",
+        "modelCount": len(candidates),
+        "probedCount": probed,
     }
 
 

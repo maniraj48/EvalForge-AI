@@ -146,12 +146,6 @@ _FAMILY_PRICING: dict[str, list[tuple[str, float, float]]] = {
     ],
 }
 
-_PROVIDER_FALLBACK_PRICING: dict[str, tuple[float, float]] = {
-    "gemini": (0.15, 0.6),
-    "openai": (0.4, 1.6),
-    "anthropic": (3.0, 15.0),
-    "groq": (0.2, 0.5),
-}
 
 
 def find_model_pricing(provider_id: str, model_id: str) -> tuple[float | None, float | None]:
@@ -165,8 +159,7 @@ def find_model_pricing(provider_id: str, model_id: str) -> tuple[float | None, f
     for prefix, in_price, out_price in _FAMILY_PRICING.get(provider_id, []):
         if prefix in lower:
             return (in_price, out_price)
-    if provider_id in _PROVIDER_FALLBACK_PRICING:
-        return _PROVIDER_FALLBACK_PRICING[provider_id]
+    # Unknown model: report unknown pricing instead of inventing a cost.
     return (None, None)
 
 

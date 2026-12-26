@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -73,11 +73,38 @@ def db_session() -> Iterator[Session]:
         session.close()
 
 
+REQUIRED_TABLES = {
+    "sessions",
+    "evaluation_runs",
+    "documents",
+    "prompt_versions",
+    "experiments",
+    "prompt_templates",
+}
+
+
+def _auto_create_tables() -> bool:
+    # SQLite local/test convenience only. PostgreSQL (production) schema is
+    # owned by Alembic migrations; opt in explicitly only if you know why.
+    if os.environ.get("EVALFORGE_AUTO_CREATE_TABLES", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return DATABASE_URL.startswith("sqlite")
+
+
 def init_db() -> None:
-    """Create database tables if they do not exist (safe idempotent startup)."""
+    """Create tables for local SQLite; no-op for PostgreSQL (use Alembic)."""
     from . import models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
+    if _auto_create_tables():
+        Base.metadata.create_all(bind=engine)
+
+
+def missing_tables() -> list[str]:
+    try:
+        existing = set(inspect(engine).get_table_names())
+    except Exception:
+        return sorted(REQUIRED_TABLES)
+    return sorted(REQUIRED_TABLES - existing)
 
 
 def get_database_backend() -> str:
@@ -88,6 +115,6 @@ def check_db_health() -> bool:
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-        return True
+        return not missing_tables()
     except Exception:
         return False

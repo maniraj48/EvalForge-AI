@@ -16,9 +16,9 @@ const PRINCIPLES = [
   },
   {
     icon: ShieldCheck,
-    title: 'Per-session data isolation',
+    title: 'Anonymous, per-session data isolation',
     description:
-      'Your evaluation history, uploaded documents, prompt versions, experiments, and settings are isolated strictly to your browser session. You can export or import portable JSON backups anytime without exposing credentials.',
+      'No login or sign-up: your evaluation history, uploaded documents, prompt versions, experiments, and settings live in an anonymous workspace tied to this browser. Clearing cookies loses it, so export a portable JSON backup to keep it. Prompts, documents, and responses are stored in the server database until retention ends or you delete the workspace in Settings; API keys stay only in server RAM.',
   },
   {
     icon: Scale,
