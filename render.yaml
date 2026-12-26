@@ -23,7 +23,7 @@ services:
       # Exact production origin, no trailing slash. Update this in the
       # dashboard if Render assigns a different URL (e.g. a suffix).
       - key: ALLOWED_ORIGINS
-        value: https://evalforge-ai-i0t3.onrender.com
+        value: https://evalforge-ai-a0dx.onrender.com
       # Render terminates TLS and sets X-Forwarded-* headers.
       - key: TRUST_PROXY_HEADERS
         value: "true"
