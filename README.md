@@ -56,6 +56,18 @@ cp .env.example .env   # set strong POSTGRES_PASSWORD and ENCRYPTION_KEY
 docker compose up --build -d
 ```
 
+### Deploy on Render + Neon (free)
+
+The repo includes a `render.yaml` Blueprint for a single free Docker web service; PostgreSQL is hosted on Neon.
+
+1. Create a free [Neon](https://neon.tech) project and copy its PostgreSQL connection string (keep it private — never commit it or paste it in chat/issues).
+2. In [Render](https://render.com): **New → Blueprint**, connect this GitHub repo, and apply. Render reads `render.yaml`, builds the Dockerfile, and generates `ENCRYPTION_KEY` automatically.
+3. When prompted (or later under the service's **Environment** tab), set `DATABASE_URL` to the Neon connection string.
+4. After the first deploy, check the assigned URL. If it is not `https://evalforge-ai.onrender.com`, update `ALLOWED_ORIGINS` in the Environment tab to the exact URL (no trailing slash) and redeploy.
+5. Verify `https://<your-url>/api/health` returns OK, then open the site, add a provider API key in Settings, and run a comparison.
+
+Notes: the free Render instance sleeps when idle, so the first load can take about a minute. A restart/redeploy wipes saved API keys (they live in RAM only) — users re-enter them; workspaces and history persist in Neon. Keep exactly one instance.
+
 Production checklist:
 
 - **Secrets:** set a strong, unique `ENCRYPTION_KEY` (and `POSTGRES_PASSWORD`) in your host's secret store only — never commit them or use the `.env.example` placeholders. `ENCRYPTION_KEY` signs anonymous workspace cookies; if it is unset an ephemeral secret is used and every restart orphans existing workspaces (the app logs a startup warning). Optionally set a dedicated `SESSION_SECRET` for cookie signing.

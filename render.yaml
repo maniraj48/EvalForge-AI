@@ -1,0 +1,28 @@
+# Render Blueprint: single Docker web service (FastAPI serving the React
+# build, same origin) with PostgreSQL hosted externally (e.g. Neon).
+# Exactly one instance: the API-key vault, rate limits and model caches
+# are in-process state.
+services:
+  - type: web
+    name: evalforge-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      # Neon (or other PostgreSQL) connection string, pasted in the
+      # Render dashboard. Never commit the real value.
+      - key: DATABASE_URL
+        sync: false
+      # Generated once by Render; signs anonymous workspace cookies.
+      # Changing it orphans existing workspaces.
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      # Exact production origin, no trailing slash. Update this in the
+      # dashboard if Render assigns a different URL (e.g. a suffix).
+      - key: ALLOWED_ORIGINS
+        value: https://evalforge-ai.onrender.com
+      # Render terminates TLS and sets X-Forwarded-* headers.
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: SESSION_RETENTION_DAYS
+        value: "30"
