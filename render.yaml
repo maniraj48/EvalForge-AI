@@ -20,10 +20,9 @@ services:
       # Changing it orphans existing workspaces.
       - key: ENCRYPTION_KEY
         generateValue: true
-      # Exact production origin, no trailing slash. Update this in the
-      # dashboard if Render assigns a different URL (e.g. a suffix).
+      # Exact Vercel frontend origin, no trailing slash.
       - key: ALLOWED_ORIGINS
-        value: https://evalforge-ai-a0dx.onrender.com
+        value: https://eval-forge-ai-seven.vercel.app
       # Render terminates TLS and sets X-Forwarded-* headers.
       - key: TRUST_PROXY_HEADERS
         value: "true"

@@ -8,7 +8,7 @@
 
 A multi-model LLM evaluation workbench — send one prompt to **Gemini, GPT, Claude and Groq** side by side, and compare every answer by quality score, latency and cost. No sign-up: bring your own API key and start evaluating.
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-evalforge--ai--a0dx.onrender.com-2563eb?style=for-the-badge)](https://evalforge-ai-a0dx.onrender.com)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-eval--forge--ai--seven.vercel.app-2563eb?style=for-the-badge)](https://eval-forge-ai-seven.vercel.app/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 ![React](https://img.shields.io/badge/React-TypeScript-61dafb?logo=react&logoColor=black)
@@ -16,9 +16,9 @@ A multi-model LLM evaluation workbench — send one prompt to **Gemini, GPT, Cla
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169e1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-single%20container-2496ed?logo=docker&logoColor=white)
 
-**[Live Demo](https://evalforge-ai-a0dx.onrender.com)** · **[GitHub](https://github.com/maniraj48/EvalForge-AI)** · **[Author](https://maniraj-kyatham-portfolio.vercel.app/)**
+**[Live Demo](https://eval-forge-ai-seven.vercel.app/)** · **[GitHub](https://github.com/maniraj48/EvalForge-AI)** · **[Author](https://maniraj-kyatham-portfolio.vercel.app/)**
 
-> The live demo runs on a free instance that sleeps when idle, so the first load can take about a minute. After that it responds normally.
+> The frontend loads instantly from Vercel. The backend runs on a free instance that sleeps when idle, so the first data load can take a little while (the UI shows a "Waking up the server…" banner). After that it responds normally.
 
 </div>
 
@@ -181,20 +181,20 @@ docker compose up --build -d
 
 ## Deployment
 
-The live demo is split for fast first loads: the **frontend runs on Vercel** (instant CDN delivery) and the **backend runs as a Docker web service on Render (Singapore)** with **Neon PostgreSQL** in the same region. The backend URL (`https://evalforge-ai-a0dx.onrender.com`) is the API only after the split; the public site is the Vercel URL. The backend still serves the compiled frontend as a fallback, so the single-container setup below also works on its own.
+The live demo is split for fast first loads: the **frontend runs on Vercel** (instant CDN delivery) and the **backend runs as a Docker web service on Render (Singapore)** with **Neon PostgreSQL** in the same region. The backend URL (`https://evalforge-ai-a0dx.onrender.com`) is the API only after the split; the public site is https://eval-forge-ai-seven.vercel.app/. The backend still serves the compiled frontend as a fallback, so the single-container setup below also works on its own.
 
 ### Frontend (Vercel)
 
 1. In [Vercel](https://vercel.com): **Add New → Project**, import this GitHub repo. Framework preset **Vite**, build command `npm run build`, output directory `dist` (also declared in `vercel.json`, which adds SPA rewrites and asset caching).
 2. Add environment variable `VITE_API_BASE_URL=https://evalforge-ai-a0dx.onrender.com` (**no trailing slash**) for Production and Preview, then deploy.
-3. Copy the assigned Vercel URL (e.g. `https://<your-project>.vercel.app`) — the backend needs it next.
+3. Copy the assigned Vercel URL (the live demo uses `https://eval-forge-ai-seven.vercel.app`) — the backend needs it next.
 
 ### Backend (Render + Neon)
 
 1. Create a free [Neon](https://neon.tech) project and copy its PostgreSQL connection string (keep it private — never commit it or paste it in chat/issues).
 2. In [Render](https://render.com): **New → Blueprint**, connect this GitHub repo, and apply. Render reads `render.yaml`, builds the Dockerfile, and generates `ENCRYPTION_KEY` automatically.
 3. When prompted (or later under the service's **Environment** tab), set `DATABASE_URL` to the Neon connection string and `TRUST_PROXY_HEADERS=true`.
-4. Set `ALLOWED_ORIGINS` in the Environment tab to the exact Vercel frontend URL from above (e.g. `https://<your-project>.vercel.app`, **no trailing slash**) and redeploy. A trailing slash or wrong origin breaks CORS and the workspace cookie.
+4. Set `ALLOWED_ORIGINS` in the Environment tab to the exact Vercel frontend URL from above (`https://eval-forge-ai-seven.vercel.app` for the live demo, **no trailing slash**) and redeploy. A trailing slash or wrong origin breaks CORS and the workspace cookie.
 5. Verify `https://evalforge-ai-a0dx.onrender.com/api/health` returns OK, then open the Vercel site, add a provider API key, and run a comparison.
 
 Keep the backend and database in the **same region** — a cross-region setup makes every query slow. The frontend loads instantly from Vercel; the free Render backend sleeps when idle, so the first API response can take up to about a minute (the UI shows a "Waking up the server…" banner and pings `/api/health` on load). A restart/redeploy wipes saved API keys (they live in RAM only); users re-enter them, while workspaces and history persist in Neon. Keep exactly **one backend instance**.
@@ -283,6 +283,6 @@ EvalForge-AI/
 
 <div align="center">
 
-**[Try EvalForge AI](https://evalforge-ai-a0dx.onrender.com)** — four AI models, one prompt, one winner.
+**[Try EvalForge AI](https://eval-forge-ai-seven.vercel.app/)** — four AI models, one prompt, one winner.
 
 </div>
