@@ -22,6 +22,17 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+/** True when the frontend is hosted on a different origin than the API
+ *  (e.g. Vercel frontend + Render backend). Same-origin/local dev: false. */
+export function isCrossOriginApi(): boolean {
+  if (!API_BASE || typeof window === 'undefined') return false;
+  try {
+    return new URL(API_BASE).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(url), {
     credentials: 'include',

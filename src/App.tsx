@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
+import { ServerWakeBanner } from './components/ServerWakeBanner';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { WorkspaceProvider } from './contexts/WorkspaceContext';
 
@@ -88,6 +89,7 @@ export default function App() {
     <ThemeProvider>
       <WorkspaceProvider>
         <BrowserRouter>
+          <ServerWakeBanner />
           <Layout>
             <Suspense fallback={<PageFallback />}>
               <Routes>

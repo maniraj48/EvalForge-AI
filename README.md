@@ -104,7 +104,7 @@ Honest limitation: these are lexical scores. Without a reference answer, the ove
 | Backend | FastAPI (Python), SQLAlchemy, Alembic migrations |
 | Database | PostgreSQL in production (Neon), SQLite for local development |
 | Providers | Google Gemini, OpenAI, Anthropic Claude, Groq (BYOK) |
-| Deployment | Docker single container on Render (Singapore), Neon PostgreSQL |
+| Deployment | Frontend on Vercel, backend Docker container on Render (Singapore), Neon PostgreSQL |
 | Testing | pytest (backend, mocked providers), TypeScript check + Vite build |
 
 ## Architecture
@@ -181,22 +181,30 @@ docker compose up --build -d
 
 ## Deployment
 
-The live demo runs as a single Docker web service on **Render (Singapore)** with **Neon PostgreSQL** in the same region, using the included `render.yaml` Blueprint:
+The live demo is split for fast first loads: the **frontend runs on Vercel** (instant CDN delivery) and the **backend runs as a Docker web service on Render (Singapore)** with **Neon PostgreSQL** in the same region. The backend URL (`https://evalforge-ai-a0dx.onrender.com`) is the API only after the split; the public site is the Vercel URL. The backend still serves the compiled frontend as a fallback, so the single-container setup below also works on its own.
+
+### Frontend (Vercel)
+
+1. In [Vercel](https://vercel.com): **Add New → Project**, import this GitHub repo. Framework preset **Vite**, build command `npm run build`, output directory `dist` (also declared in `vercel.json`, which adds SPA rewrites and asset caching).
+2. Add environment variable `VITE_API_BASE_URL=https://evalforge-ai-a0dx.onrender.com` (**no trailing slash**) for Production and Preview, then deploy.
+3. Copy the assigned Vercel URL (e.g. `https://<your-project>.vercel.app`) — the backend needs it next.
+
+### Backend (Render + Neon)
 
 1. Create a free [Neon](https://neon.tech) project and copy its PostgreSQL connection string (keep it private — never commit it or paste it in chat/issues).
 2. In [Render](https://render.com): **New → Blueprint**, connect this GitHub repo, and apply. Render reads `render.yaml`, builds the Dockerfile, and generates `ENCRYPTION_KEY` automatically.
-3. When prompted (or later under the service's **Environment** tab), set `DATABASE_URL` to the Neon connection string.
-4. After the first deploy, check the assigned URL. If it is not `https://evalforge-ai-a0dx.onrender.com`, update `ALLOWED_ORIGINS` in the Environment tab to the exact URL (no trailing slash) and redeploy.
-5. Verify `https://<your-url>/api/health` returns OK, then open the site, add a provider API key, and run a comparison.
+3. When prompted (or later under the service's **Environment** tab), set `DATABASE_URL` to the Neon connection string and `TRUST_PROXY_HEADERS=true`.
+4. Set `ALLOWED_ORIGINS` in the Environment tab to the exact Vercel frontend URL from above (e.g. `https://<your-project>.vercel.app`, **no trailing slash**) and redeploy. A trailing slash or wrong origin breaks CORS and the workspace cookie.
+5. Verify `https://evalforge-ai-a0dx.onrender.com/api/health` returns OK, then open the Vercel site, add a provider API key, and run a comparison.
 
-Keep the app and database in the **same region** — a cross-region setup makes every query slow. The free Render instance sleeps when idle, so the first load can take about a minute. A restart/redeploy wipes saved API keys (they live in RAM only); users re-enter them, while workspaces and history persist in Neon. Keep exactly **one instance**.
+Keep the backend and database in the **same region** — a cross-region setup makes every query slow. The frontend loads instantly from Vercel; the free Render backend sleeps when idle, so the first API response can take up to about a minute (the UI shows a "Waking up the server…" banner and pings `/api/health` on load). A restart/redeploy wipes saved API keys (they live in RAM only); users re-enter them, while workspaces and history persist in Neon. Keep exactly **one backend instance**.
 
 ### Production checklist
 
 - **Secrets:** set a strong, unique `ENCRYPTION_KEY` (and `POSTGRES_PASSWORD`) in your host's secret store only — never commit them or use the `.env.example` placeholders. If `ENCRYPTION_KEY` is unset an ephemeral secret is used and every restart orphans existing workspaces (the app logs a startup warning). Optionally set a dedicated `SESSION_SECRET`.
 - **Database:** use real PostgreSQL via `DATABASE_URL`. SQLite fallback is for local development only. Alembic owns the PostgreSQL schema (`alembic upgrade head` runs on container start; the app does not `create_all` against PostgreSQL, and `/api/health` fails if tables are missing). Back up the database and test a restore before relying on it.
 - **Single instance only:** the API-key vault, rate limits and model caches are in-process state, so run exactly **1 instance / 1 worker** (the Docker CMD pins `--workers 1`). Move this state to Redis before scaling out.
-- **Origin & HTTPS:** serve over HTTPS, prefer the single-container same-origin setup, and set `ALLOWED_ORIGINS` to your exact production origin (no trailing slash).
+- **Origin & HTTPS:** serve over HTTPS. With the Vercel/Render split, set `ALLOWED_ORIGINS` on Render to the exact Vercel origin (no trailing slash) and `VITE_API_BASE_URL` on Vercel to the exact Render backend URL (no trailing slash); the workspace cookie uses `SameSite=None; Secure; Partitioned` on HTTPS for cross-site use.
 - **Behind a proxy:** if your host terminates TLS and sets `X-Forwarded-For/Proto/Host` (e.g. Render), set `TRUST_PROXY_HEADERS=true` so rate limiting, the cookie `Secure` flag and CSRF origin checks use the real client values. Never enable it when the app is directly exposed — those headers would be attacker-controlled.
 - **Port:** the app, Compose port mapping and healthchecks all follow `$PORT` (default `3000`).
 - Inactive anonymous workspaces are pruned after `SESSION_RETENTION_DAYS` (default `30`), checked hourly. Users can delete their workspace immediately from Settings.
